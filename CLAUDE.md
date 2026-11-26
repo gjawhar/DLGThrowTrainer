@@ -1,5 +1,10 @@
 # Throw Trainer — DLG launch-height training assistant for FrSky Ethos
 
+**Shared rules: read [`BEST_PRACTICES.md`](BEST_PRACTICES.md) first.** It holds
+the hard-won rules common to all four Ethos apps (file I/O, sources, events,
+paint instruction budget, settings forms, testing, release ZIP). This file
+keeps only what is specific to this app.
+
 A Lua widget for FrSky Ethos radios (built/tested on an X14, Ethos 26.1.1)
 that reads launch height from Mike Shellim's "DLG for Ethos" template and
 helps a DLG pilot tell whether a setup change (camber, trim, ballast, rudder
