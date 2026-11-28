@@ -398,6 +398,8 @@ check(app.V.screen == 1, "throw from CHANGES with nothing pending -> MAIN")
 print("\n-- persistence: reload derives baselineGrp from the log")
 local core2 = assert(loadfile("core.lua"))()
 core2.init()
+check(core2.loading(), "core.init leaves the log load to wakeup")
+while core2.loading() do core2.wakeup() end
 check(core2.S.baselineGrp == last.grp, "baselineGrp re-derived on reload (" .. tostring(core2.S.baselineGrp) .. ")")
 local d2, n2 = core2.driftThisSession()
 check(n2 == 0 and d2.rud == 0 and d2.zoomCamber == 0, "drift this session is all zero after a reload")
@@ -544,6 +546,54 @@ do
   for scr = 1, 4 do app.V.screen = scr; drawn = {}; app.paint(800, 480) end
   debug.sethook()
   check(count * 100 < 40000, "all four screens painted once under 40k instructions in total (" .. tostring(count * 100) .. ")")
+  app.V.screen = 1
+end
+
+-- Ethos caps create too: core.init must not parse the log. An X20 Pro on
+-- 26.2.0 killed Nice Flight!'s create for that (2026-11-28); this init
+-- measured 80k with 440 throws. Reload the 440-throw log from disk.
+print("\n-- boot cost with 440 throws: create stays small, wakeup loads the log in slices")
+do
+  local function count(fn) local n = 0; debug.sethook(function() n = n + 1 end, "", 1); fn(); debug.sethook(); return n end
+  local d = io.open("Files/diag.csv", "w")
+  for _ = 1, 340 do d:write(os.time() .. ",g1,boot,v2 alt=ok rx=ok fm=ok\n") end
+  d:close()
+  local nThrows, nEvents = #core.S.launches, #core.S.events
+  core.S.ready = false; core.S.diagCount = nil
+  local n = count(function() core.init() end)
+  check(n < 3000, "create (core.init) with 440 throws and 340 diag rows under 3k (" .. n .. ")")
+  check(core.S.diagCount == 340, "diag rows counted without parsing them (" .. tostring(core.S.diagCount) .. ")")
+  check(core.loading() and sawText ~= nil, "the log is still loading after init")
+  local worst, steps = 0, 0
+  while core.loading() and steps < 200 do
+    local w = count(function() core.wakeup() end)
+    if w > worst then worst = w end
+    steps = steps + 1
+  end
+  local fileEvents = 0
+  for _, r in ipairs(core.readRows("events")) do if r[2] == core.S.gid then fileEvents = fileEvents + 1 end end
+  check(not core.loading() and #core.S.launches == nThrows and #core.S.events == fileEvents,
+    "loaded in " .. steps .. " wakeups: every throw and event on file, the power-up event among them ("
+    .. #core.S.events .. "/" .. fileEvents .. ")")
+  check(core.S.events[#core.S.events].type == "power", "the load ends with the power-up event")
+  check(worst < 30000, "no load wakeup over 30k (" .. worst .. "; the last two each walk the log once)")
+  -- a change made before the load is done finishes the load first, so it is never lost
+  core.S.ready = false; core.init()
+  check(core.loading(), "loading again after a second init")
+  local before = #core.S.launches
+  core.recordLaunch(125, "ft")
+  check(not core.loading() and #core.S.launches == nThrows + 1 and core.S.launches[#core.S.launches].h == 125,
+    "a throw recorded mid-load lands after the whole log (" .. before .. " -> " .. #core.S.launches .. ")")
+  core.undo(); nThrows = #core.S.launches
+  app.V.screen = 4
+  count(function() app.prepare() end)
+  local np = count(function() drawn = {}; app.paint(800, 480) end)
+  check(np < 10000, "Review Log paint reads cached rows, under 10k (" .. np .. ")")
+  core.recordLaunch(130, "ft"); app.V.screen = 4
+  local w = count(function() app.prepare() end)
+  check(w > 1000 and #core.S.launches == nThrows + 1, "a new throw rebuilds the rows in wakeup (" .. w .. ")")
+  np = count(function() drawn = {}; app.paint(800, 480) end)
+  check(np < 10000, "and the next Review Log paint stays cheap (" .. np .. ")")
   app.V.screen = 1
 end
 

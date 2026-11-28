@@ -379,3 +379,23 @@ Main paint on that data: 36k -> 10.8k. The harness counts instructions
 with `debug.sethook` on a 40-set log and fails above 12k for main and 40k
 for all four screens. Never read a file or scan the whole log inside a
 paint; measure any new screen the same way before shipping.
+
+## create() is capped too: the log loads in wakeup (2.1.3, 2026-11-28)
+
+An X20 Pro on Ethos 26.2.0 killed Nice Flight!'s create ("Max instructions
+count reached", then the widget never appeared) for parsing its whole log
+there; this core.init measured 80k with 440 throws. Now core.init resolves
+the folder, identity, config and sources and only starts the log load
+(`startLoad`); `bootLoadStep()` in wakeup reads LOAD_SLICE (60) lines a
+call, then spends one wakeup on the power-up event (isArmed builds the
+index) and one on rebuilding the index, so no paint builds it. create:
+80k -> 1k; worst load wakeup ~23k at 440 throws (the two index walks).
+An in-place model switch uses the same load. All pollers keep running
+during it; every function that changes the log (recordLaunch, undo, erase,
+seedDemo, addEvent) calls `ensureLoaded()` first. diag rows are counted
+with one gsub (`countLines`).
+
+Review Log rows are cached on `core.logKey()` and rebuilt in wakeup
+(`app.prepare`, called from main.lua's wakeup): Review Log paint 17.9k ->
+2.2k app instructions at 440 throws. The harness checks create, every load
+wakeup, a throw recorded mid-load and the cached Review Log paint.

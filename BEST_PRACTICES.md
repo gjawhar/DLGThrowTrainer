@@ -118,6 +118,29 @@ This is what "making the scripts lighter" came down to.
   26.1.2 sim: paint about 33-40k VM instructions, wakeup effectively uncapped
   (1.3M fine). Ethos 1.6 is tighter: a pilot's X20 on 1.6 died at about 26k.
   [NiceFlight, TT]
+- **create is capped too, and on 26.2 probably everything is.** An X20 Pro on
+  Ethos 26.2.0 FCC logged "Max instructions count reached" and Nice Flight!
+  came up as "needs a full screen": create never returned. Its `core.init`
+  parsed every flight plus all of diag.csv just to count rows: 20k
+  instructions at 21 flights, 145k at 500. Throw Trainer's `core.init` was
+  80k at 440 throws (fixed in 2.1.3: 1k). Nice Flight's `core.init` was inside
+  a pcall and the widget still never got created, so do not count on pcall
+  to catch the abort. [NiceFlight 1.1.4]
+- **Keep create tiny (< ~3k) whatever the log size.** create only resolves
+  the folder, config and sources and starts a load; wakeup reads the log a
+  slice at a time (Nice Flight: 30 lines per wakeup through a `gmatch`
+  iterator kept between wakeups, < 10k per wakeup at 1000 flights). Screens
+  show empty data and "loading" until it ends. Keep flight/throw detection
+  running during the load: skipping it lost the flight-mode history and
+  missed the first launch. Anything that reloads directly while a slice load
+  is running (erase, seed, units) must cancel it first.
+- **Count rows without parsing them**: `local _, n = string.gsub(text, "\n", "")`
+  is a handful of VM instructions for any file size (C does the work).
+  Parsing diag.csv just to count it cost ~15k at every boot.
+- **Budget limits for every callback, not just paint**: create < ~3k,
+  each wakeup < ~10-12k, each paint < ~12k app instructions, all measured on
+  a large log (1000 flights / a season of throws + a full diag.csv), never on
+  the demo seed. Anything per-row in create or paint grows until it breaks.
 - **Budget: keep every paint under ~12-18k app instructions** on a realistic
   worst-case dataset (a season of data, not the demo seed).
 - **Never read a file or scan the whole log in paint.** Throw Trainer's main
@@ -132,12 +155,31 @@ This is what "making the scripts lighter" came down to.
 - **Gate repaints**: invalidate at most once a second plus on a state change
   (or input). Paint is expensive (hundreds of `drawLine` calls). [NiceFlight, FC2]
 - **Cache resolved fonts** and other per-frame lookups. [NiceFlight]
+- **Big seven-segment digits: few rectangles, built once.** Drawing each
+  stroke from 2 px slices cost ~290 rectangles and ~5k instructions per frame.
+  Use about three overlapping bands per stroke (a stepped taper), and cache
+  the rectangle list per (text, x, y, height) so a repaint is one tight
+  `drawFilledRectangle` loop. Nice Flight! Idle: 9.0k -> 3.4k. [NiceFlight 1.1.4]
+- **Cache layout per canvas size**: anything solved by a loop (shrink a font
+  or digit height until it fits) is computed once per (w, h), not per frame.
+- **Cache parsed strings and derived rows** per data revision: never split a
+  CSV field or rebuild a list (badge strings, Review Log rows) inside paint.
+  Throw Trainer's Review Log rebuilt every row each paint (~16k at 440
+  throws, growing with the log); 2.1.3 caches the rows on the log's
+  revision key and rebuilds them in wakeup (`app.prepare`): 2.2k a paint.
+- **Anything that changes the log during a slice load finishes the load
+  first** (`ensureLoaded()` at the top of record/undo/erase/seed/addEvent),
+  so nothing is appended to a half-loaded list and overwritten when the
+  load ends. Spread one-pass-over-the-log steps (an index rebuild) over
+  separate wakeups too: each is ~45 instructions a row. [TT 2.1.3]
 - **Keep wakeup cheap per call too**: string compares every wakeup, file
   checks only on change; periodic housekeeping every few seconds, not every
   wakeup. [FC2, NiceFlight]
 - **Test the budget in the harness**: count instructions with
-  `debug.sethook(fn, "", 50)` per screen and fail the build above a limit, on a
-  large dataset. A pilot with a mixed install (old core.lua, new screen.lua)
+  `debug.sethook(fn, "", 50)` per screen, AND for `core.init` (create) and the
+  worst wakeup, and fail the build above a limit, on a large dataset (write
+  1000 rows straight into the CSVs). Pin the harness clock to a fixed date:
+  real-time clocks made tests fail when run near midnight. A pilot with a mixed install (old core.lua, new screen.lua)
   hit the old limit, so tell pilots to copy the whole folder.
 
 ## 5. Time and debouncing

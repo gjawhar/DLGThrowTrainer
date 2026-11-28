@@ -4,7 +4,7 @@
 
 local core = {}
 
-core.VERSION = "2.1.2"
+core.VERSION = "2.1.3"
 
 -- ---------------------------------------------------------------- constants
 
@@ -284,26 +284,45 @@ local function readAll(f)
   return table.concat(chunks)
 end
 
-local function readRows(base)
+-- The whole file as one string ("" when missing or unreadable).
+local function readText(base)
   local p = path(base)
-  if not p then return {} end
+  if not p then return "" end
   local f = io.open(p, "r")
-  if not f then return {} end
-
+  if not f then return "" end
   local ok, content = pcall(readAll, f)
   pcall(function() f:close() end)
   if not ok then
     core.setStatus("read error (" .. base .. "): " .. tostring(content))
-    return {}
+    return ""
   end
+  return content or ""
+end
 
-  local rows = {}
-  for line in (content or ""):gmatch("[^\r\n]+") do
-    if line ~= "" and string.sub(line, 1, 1) ~= "#" then
-      rows[#rows + 1] = splitLine(line)
+-- Data lines of a file's text, one per call, comments skipped. The
+-- iterator can be kept and resumed in a later wakeup (the boot load does).
+local function lineIter(content)
+  local it = content:gmatch("[^\r\n]+")
+  return function()
+    while true do
+      local line = it()
+      if not line or string.sub(line, 1, 1) ~= "#" then return line end
     end
   end
+end
+
+local function readRows(base)
+  local rows = {}
+  for line in lineIter(readText(base)) do rows[#rows + 1] = splitLine(line) end
   return rows
+end
+
+-- Row count without parsing a row: one gsub, a handful of VM instructions
+-- for any file size. Parsing diag.csv just to count it cost ~15k at every
+-- boot (2026-11-28).
+local function countLines(base)
+  local _, n = string.gsub(readText(base), "\n", "")
+  return n
 end
 
 -- Defined further down (diagnostics section); forward-declared so the two
@@ -348,7 +367,8 @@ local function rewrite(base, keptRows)
     return false
   end
   for i = 1, #keptRows do
-    f:write(table.concat(keptRows[i], ",") .. "\n")
+    local r = keptRows[i]
+    f:write((type(r) == "string" and r or table.concat(r, ",")) .. "\n")   -- a row, or a raw line
   end
   f:close()
   clearWriteError()
@@ -413,7 +433,8 @@ diag = function(code, detail)
   clearWriteError()
   S.diagCount = S.diagCount + 1
   if S.diagCount > DIAG_CAP + DIAG_SLACK then
-    local rows = readRows("diag")
+    local rows = {}
+    for line in lineIter(readText("diag")) do rows[#rows + 1] = line end
     local kept = {}
     for i = math.max(1, #rows - DIAG_CAP + 1), #rows do kept[#kept + 1] = rows[i] end
     rewrite("diag", kept)
@@ -691,59 +712,64 @@ local function deriveBaselineGrp()
   S.baselineGrp = g
 end
 
-local function loadLog()
-  S.launches, S.events = {}, {}
+local function launchFromRow(r)
+  return {
+    ts  = tonumber(r[1]) or 0,
+    h   = tonumber(r[3]) or 0,
+    u   = r[4] or S.unit,
+    grp = tonumber(r[5]) or 1,
+    st  = r[6] or "ok",
+    seed = (r[7] == "1"),   -- sample data, see core.seedDemo; absent on
+                             -- older rows, tonumber-free so a blank or
+                             -- missing field just reads as false
+  }
+end
+
+local function eventFromRow(r)
+  return {
+    ts   = tonumber(r[1]) or 0,
+    type = r[3] or "change",
+    grp  = tonumber(r[4]) or 1,
+    -- Trailing columns, "setup"-type events only (2.0). Absent/blank
+    -- on every pre-2.0 row and on manual "change"/"power" rows alike --
+    -- tonumber(nil-or-"") is nil either way, so this reads back exactly
+    -- as "no delta on this axis" with no special-casing needed. Five
+    -- columns, not three -- Launch and Zoom camber/elev are tracked
+    -- independently (see core.confirmPendingSetup), so one mark event
+    -- can carry deltas for both modes plus rud all at once. Column 10,
+    -- "revertToGrp", is "type"=="revert" rows only -- which mark's own
+    -- group this row reverted back to (see core.finishRevert).
+    launchCamber = tonumber(r[5]),
+    launchElev   = tonumber(r[6]),
+    rud          = tonumber(r[7]),
+    zoomCamber   = tonumber(r[8]),
+    zoomElev     = tonumber(r[9]),
+    revertToGrp  = tonumber(r[10]),
+  }
+end
+
+-- One CSV line of launches.csv / events.csv into list, if it belongs to
+-- glider gid. Checked on the raw line before it is split: field 2 is the
+-- gid, so ",<gid>," right after the timestamp.
+local function logLine(list, make, gid, line)
+  local c = string.find(line, ",", 1, true)
+  if c and string.sub(line, c + 1, c + #gid + 1) == gid .. "," then
+    list[#list + 1] = make(splitLine(line))
+  end
+end
+
+local function finishLog(launches, events)
+  S.launches, S.events = launches, events
   core.touch()
-  local gid = core.activeGid()
-
-  local rows = readRows("launches")
-  for i = 1, #rows do
-    local r = rows[i]
-    if r[2] == gid then
-      S.launches[#S.launches + 1] = {
-        ts  = tonumber(r[1]) or 0,
-        h   = tonumber(r[3]) or 0,
-        u   = r[4] or S.unit,
-        grp = tonumber(r[5]) or 1,
-        st  = r[6] or "ok",
-        seed = (r[7] == "1"),   -- sample data, see core.seedDemo; absent on
-                                 -- older rows, tonumber-free so a blank or
-                                 -- missing field just reads as false
-      }
-    end
-  end
-
-  rows = readRows("events")
-  for i = 1, #rows do
-    local r = rows[i]
-    if r[2] == gid then
-      S.events[#S.events + 1] = {
-        ts   = tonumber(r[1]) or 0,
-        type = r[3] or "change",
-        grp  = tonumber(r[4]) or 1,
-        -- Trailing columns, "setup"-type events only (2.0). Absent/blank
-        -- on every pre-2.0 row and on manual "change"/"power" rows alike --
-        -- tonumber(nil-or-"") is nil either way, so this reads back exactly
-        -- as "no delta on this axis" with no special-casing needed. Five
-        -- columns, not three -- Launch and Zoom camber/elev are tracked
-        -- independently (see core.confirmPendingSetup), so one mark event
-        -- can carry deltas for both modes plus rud all at once. Column 10,
-        -- "revertToGrp", is "type"=="revert" rows only -- which mark's own
-        -- group this row reverted back to (see core.finishRevert).
-        launchCamber = tonumber(r[5]),
-        launchElev   = tonumber(r[6]),
-        rud          = tonumber(r[7]),
-        zoomCamber   = tonumber(r[8]),
-        zoomElev     = tonumber(r[9]),
-        revertToGrp  = tonumber(r[10]),
-      }
-    end
-  end
-
   S.sessionLaunches = 0
   S.sessionEvents   = 0
   deriveBaselineGrp()
 end
+
+-- Finishes a boot load still in progress, synchronously. Every function
+-- that changes the log calls it first, so nothing is added to a half-loaded
+-- log and then overwritten when the load ends. Assigned in "boot load".
+local ensureLoaded
 
 -- ---------------------------------------------------------------- grouping
 
@@ -774,6 +800,8 @@ local function revKey()
                         e and e.grp or 0, e and e.type or "", S.baselineGrp or 0, S.rev or 0 }, "/")
 end
 function core.touch() S.rev = (S.rev or 0) + 1 end
+-- The log's revision key, for screen-side caches (Review Log rows).
+function core.logKey() return revKey() end
 
 local function index()
   local key = revKey()
@@ -1056,7 +1084,7 @@ function core.setStatus(text)
 end
 
 function core.status()
-  if not S.status then return nil end
+  if not S.status then return S.load and "loading throw log" or nil end
   if os.time() - (S.statusAt or 0) > STATUS_SEC then
     S.status = nil
     return nil
@@ -1120,6 +1148,7 @@ end
 
 -- THE INJECTION SEAM. The real capture path calls this and only this.
 function core.recordLaunch(height, unit, ts)
+  ensureLoaded()
   if not height then return nil end
   purgeSeedIfPresent()
   height = math.floor(height + 0.5)
@@ -1182,6 +1211,7 @@ end
 -- glider the moment any seeded launch is found, which is safe here since
 -- a fresh/all-seed log can't have a real event to lose yet.
 function core.seedDemo(n, minHeight, maxHeight)
+  ensureLoaded()
   if #S.launches > 0 then
     core.setStatus("erase real data first")
     return false
@@ -1226,6 +1256,7 @@ end
 -- other kind ("change", "power") passes no extra, so those rows' trailing
 -- columns just come out blank, same as every pre-2.0 row already on disk.
 local function addEvent(kind, extra)
+  ensureLoaded()
   local grp = core.currentGroup() + 1
   local ts = os.time()
   S.seq = S.seq + 1
@@ -1311,6 +1342,7 @@ function core.undoTarget()
 end
 
 function core.undo()
+  ensureLoaded()
   local t = core.undoTarget()
   if not t then return false end
   local gid = core.activeGid()
@@ -1379,6 +1411,7 @@ end
 -- Filtered delete, not a file deletion: every other glider's history survives,
 -- and the gliders.csv row stays so name, id and settings persist.
 function core.erase()
+  ensureLoaded()
   local gid = core.activeGid()
   for _, base in ipairs({ "launches", "events" }) do
     local rows = readRows(base)
@@ -2157,34 +2190,79 @@ local function identityStillCurrent()
   return modelIdString() == S.modelId
 end
 
--- Shared by core.init and the mid-session re-bind in core.wakeup below --
--- same load, same fresh-glider check either way. A never-before-seen
--- glider gets seeded with demo data out of the box (2026-09, pilot's
--- request) instead of starting on a blank "waiting for a throw" screen --
--- the exact same core.seedDemo the Config -> Data "Seed sample data"
--- button uses, marker included, purged automatically the moment a real
--- throw comes in (core.recordLaunch's purgeSeedIfPresent), exactly like a
--- manually-seeded set already is.
-local function loadIdentityData(fresh)
+-- ---------------------------------------------------------------- boot load
+
+-- Ethos caps the VM instructions of EVERY callback, create included. An
+-- X20 Pro on 26.2.0 killed Nice Flight!'s create for parsing its whole log
+-- there (2026-11-28); this core.init measured 80k with 440 throws. So
+-- init (and an in-place model switch) only STARTS the log load and wakeup
+-- runs it LOAD_SLICE lines at a time.
+-- When it ends, a never-before-seen glider is seeded with demo data (the
+-- same core.seedDemo as Config -> Data, purged by the first real throw)
+-- and, after a power-up, a "power" event closes the open group.
+local LOAD_SLICE = 60
+
+local function startLoad(fresh, boot)
   loadConfig()
-  loadLog()
-  if fresh then core.seedDemo() end
+  S.launches, S.events = {}, {}
+  core.touch()
+  S.load = { stage = "launches", fresh = fresh, boot = boot, gid = core.activeGid() or "",
+             launches = {}, events = {} }
 end
+
+local function bootLoadStep()
+  local ld = S.load
+  local budget = LOAD_SLICE
+  while not ld.done and budget > 0 do
+    if not ld.next then ld.next = lineIter(readText(ld.stage)) end
+    local line = ld.next()
+    if line then
+      logLine((ld.stage == "launches") and ld.launches or ld.events,
+              (ld.stage == "launches") and launchFromRow or eventFromRow, ld.gid, line)
+      budget = budget - 1
+    elseif ld.stage == "launches" then
+      ld.stage, ld.next = "events", nil
+    else
+      ld.done = true
+      finishLog(ld.launches, ld.events)
+      if ld.fresh then
+        S.load = nil; core.seedDemo(); S.load = ld        -- seedDemo must not wait on this load
+      end
+      return
+    end
+  end
+  if not ld.done then return end
+  -- Both files are in. Two more wakeups, because each step walks the whole
+  -- log once (core.index, ~45 instructions a throw): the power-up event
+  -- (isArmed builds the index), then the index that event changed, so no
+  -- paint has to build it.
+  if not ld.powered then
+    ld.powered = true
+    -- A power cycle closes the open group without arming CHANGE.
+    if ld.boot and #S.launches > 0 and not core.isArmed() then
+      S.load = nil; addEvent("power"); S.load = ld        -- addEvent must not wait on this load
+    end
+  else
+    S.load = nil
+    core.currentGroup()
+  end
+end
+
+function core.loading() return S.load ~= nil end
+ensureLoaded = function() while S.load do bootLoadStep() end end
 
 function core.init()
   if S.ready then return end
   S.bootAt = os.time()
   S.dir = resolveDir()
   if not S.dir then S.ioError = NO_DIR_ERROR end
-  if S.dir and S.diagCount == nil then S.diagCount = #readRows("diag") end
+  if S.dir and S.diagCount == nil then S.diagCount = countLines("diag") end
   resolveSources()
   local fresh = bindIdentity()
-  loadIdentityData(fresh)
+  -- config now, the log in wakeup slices (see "boot load"); the power-cycle
+  -- event that closes the open group is added when the load finishes
+  startLoad(fresh, true)
   core.resolveRxSource()          -- config (cfg.rxSensor) is loaded now
-  -- A power cycle closes the open group without arming CHANGE.
-  if #S.launches > 0 and not core.isArmed() then
-    addEvent("power")
-  end
   -- Fresh trim/VAR baseline every boot, per the pilot's own spec -- see
   -- core.captureSetupBaseline's comment for why this does NOT also touch
   -- S.baselineGrp (the COMPARE label's mark count, which must survive a
@@ -2236,7 +2314,7 @@ function core.wakeup()
     -- what it resolved -- field-verified 2026-09-15 that settings and RX
     -- source do follow the switch (harness "in-place model switch").
     local fresh = bindIdentity()
-    loadIdentityData(fresh)
+    startLoad(fresh, false)
     core.resolveRxSource()
     core.captureSetupBaseline()
     -- The template's logic switches re-initialise on a model switch and
@@ -2332,6 +2410,12 @@ function core.wakeup()
     S.baseRud = srcValue(S.rudSrc)
     diag("rud_base", "v=" .. tostring(S.baseRud))
   end
+
+  -- the log loads a slice per wakeup after boot or a model switch. Every
+  -- poller below keeps running meanwhile (skipping them lost Nice Flight!'s
+  -- flight-mode history); anything that would change the log (a capture, a
+  -- setup mark, a key) finishes the load first via ensureLoaded.
+  if S.load then bootLoadStep() end
 
   pollLaunchCycle()
   realCapture()

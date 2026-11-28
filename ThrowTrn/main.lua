@@ -108,6 +108,8 @@ local function widgetWakeup(widget)
     local ok3, err3 = pcall(widget.app.pressKey, fs)
     if not ok3 then core.setStatus("FS error: " .. tostring(err3)) end
   end
+  -- heavy per-screen rebuilds (Review Log rows) happen here, not in paint
+  if widget and widget.app and widget.app.prepare then pcall(widget.app.prepare) end
 
   lcd.invalidate()
 end
