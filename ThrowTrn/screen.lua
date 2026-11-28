@@ -1082,7 +1082,12 @@ function screen.new(opts)
   -- Both paintLog (rendering) and activateLogRow (the row action) call
   -- this, so the row a pilot sees selected and the row that action acts on
   -- can never disagree about what's at a given index.
-  local function buildLogRows()
+  -- Rebuilt only when the log changes (core.logKey): rebuilding on every
+  -- paint walked the whole log, ~16k instructions at 440 throws and growing
+  -- (2026-11-28). Rows hold the records themselves, so a flag change on an
+  -- old throw still shows.
+  local logRowsCache, logRowsKey
+  local function computeLogRows()
     local out = {}
     local cur = core.currentGroup()
     local L, E = core.S.launches, core.S.events
@@ -1133,6 +1138,19 @@ function screen.new(opts)
       end
     end
     return out
+  end
+
+  local function buildLogRows()
+    local key = core.logKey()
+    if key ~= logRowsKey then logRowsCache, logRowsKey = computeLogRows(), key end
+    return logRowsCache
+  end
+
+  -- Called from wakeup (uncapped in practice, and never inside a paint):
+  -- builds the Review Log rows there after the log changed, so the paint
+  -- that follows only reads the cache.
+  function self.prepare()
+    if V.screen == LOG then buildLogRows() end
   end
 
   -- Full words, not the packed abbreviations an earlier version used --
