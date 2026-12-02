@@ -12,10 +12,56 @@
 -- loadfile with a relative path resolves against this script's own folder
 -- and is the pattern FrSky uses in its shipped scripts.
 
-local core   = assert(loadfile("core.lua"))()
-local draw   = assert(loadfile("draw.lua"))(core)
-local config = assert(loadfile("config.lua"))(core, draw)
-local screen = assert(loadfile("screen.lua"))(core, draw, config)
+--
+-- The four modules load on the first create, configure or menu call, not
+-- when this file runs. Ethos runs every installed script's main.lua at
+-- power-up, so loading them here kept ~200 KB of compiled code in Lua RAM on
+-- every model, including the ones with no Throw Trainer screen. On an X20 Pro
+-- (26.2.0) with Nice Flight!, Wingman and Throw Trainer installed, Ethos
+-- killed Lua for "too much RAM" (2026-12-01). Loading costs ~500 VM
+-- instructions, well inside create's budget.
+local core, draw, config, screen
+local loadError, loadTriedAt = nil, nil
+-- Absolute folders first: a relative path inside a callback may not resolve
+-- against this script's folder, and NiceFlt, ThrowTrn and Wingman all ship a
+-- core.lua. The core found must also say it is this app (core.APP).
+local DIRS = { "/scripts/ThrowTrn/", "SCRIPTS:/ThrowTrn/", "" }
+
+local function loadModules()
+  if screen then return true end
+  local now = os.time()
+  if loadTriedAt and now >= loadTriedAt and now - loadTriedAt < 5 then return false end
+  loadTriedAt = now
+  local ok, err = pcall(function()
+    local base, c, firstErr
+    for _, d in ipairs(DIRS) do
+      local f, e = loadfile(d .. "core.lua")
+      if f then
+        local okC, mod = pcall(f)
+        if okC and type(mod) == "table" and mod.APP == "thrwtrn" then base, c = d, mod break end
+        e = okC and ("not this app's core.lua in '" .. d .. "'") or mod
+      end
+      if f then firstErr = e else firstErr = firstErr or e end   -- a file that exists says more
+    end
+    if not c then error(firstErr or "core.lua not found") end
+    local d = assert(loadfile(base .. "draw.lua"))(c)
+    local cf = assert(loadfile(base .. "config.lua"))(c, d)
+    local sc = assert(loadfile(base .. "screen.lua"))(c, d, cf)
+    core, draw, config, screen = c, d, cf, sc
+  end)
+  if not ok then loadError = tostring(err) return false end
+  loadError = nil
+  return true
+end
+
+-- What a cell shows when the modules could not be loaded.
+local function paintLoadError(w, h)
+  lcd.color(lcd.RGB(30, 10, 10))
+  lcd.drawFilledRectangle(0, 0, w, h)
+  lcd.color(lcd.RGB(240, 90, 70))
+  lcd.drawText(4, 4, "Throw Trainer failed to load:")
+  lcd.drawText(4, 22, string.sub(loadError or "loading", 1, 60))
+end
 
 -- ---------------------------------------------------------------- widget
 
@@ -44,24 +90,25 @@ local screen = assert(loadfile("screen.lua"))(core, draw, config)
 -- produces exactly a permanently-empty-looking widget regardless of what's
 -- actually on disk. core.wakeup() below also retries init on every wakeup
 -- until it succeeds, so a transient failure at boot can still self-heal.
+local APP_OPTS = {
+  -- UNDO removed 2026-09-09 -- MARK's own toggle already cancels a
+  -- pending change; "remove the last throw/mark outright" moved into
+  -- Review Log instead of staying a dedicated key. That freed FS4,
+  -- given back the same day to CHANGES -- a manual way into the Setup
+  -- Change Detected screen (see screen.lua's KEY_LABEL and activate())
+  -- so a pilot can view/edit current setup deltas without an actual
+  -- pending change to trigger it first. All four FS1-FS4 now map to a
+  -- real key -- see screen.lua's KEY_SLOTS.
+  keys       = { "CHANGE", "LOG", "CONFIG", "SETUP" },
+  dialogs    = false,
+  needsFocus = true,    -- keys are dimmed until the widget has focus
+}
+
 local function widgetCreate()
+  if not loadModules() then return {} end
   local ok, err = pcall(core.init)
   if not ok then core.setStatus("init error: " .. tostring(err)) end
-  return {
-    app = screen.new({
-      -- UNDO removed 2026-09-09 -- MARK's own toggle already cancels a
-      -- pending change; "remove the last throw/mark outright" moved into
-      -- Review Log instead of staying a dedicated key. That freed FS4,
-      -- given back the same day to CHANGES -- a manual way into the Setup
-      -- Change Detected screen (see screen.lua's KEY_LABEL and activate())
-      -- so a pilot can view/edit current setup deltas without an actual
-      -- pending change to trigger it first. All four FS1-FS4 now map to a
-      -- real key -- see screen.lua's KEY_SLOTS.
-      keys       = { "CHANGE", "LOG", "CONFIG", "SETUP" },
-      dialogs    = false,
-      needsFocus = true,    -- keys are dimmed until the widget has focus
-    }),
-  }
+  return { app = screen.new(APP_OPTS) }
 end
 
 -- Whether the cell is big enough for the full surface is screen.lua's own
@@ -75,6 +122,7 @@ end
 -- icon. Catching it surfaces the actual message instead of guessing.
 local function widgetPaint(widget)
   local w, h = lcd.getWindowSize()
+  if not screen then paintLoadError(w, h) return end
   local ok, err = pcall(function()
     if widget and widget.app then
       widget.app.paint(w, h)
@@ -92,6 +140,22 @@ local function widgetPaint(widget)
 end
 
 local function widgetWakeup(widget)
+  if not screen then
+    -- create could not load the modules (a bad copy, a busy card): retry
+    -- every few seconds, and build the app once they are in
+    if loadModules() and widget then
+      local okI, errI = pcall(core.init)
+      if not okI then core.setStatus("init error: " .. tostring(errI)) end
+      local okA, app = pcall(screen.new, APP_OPTS)
+      if okA then widget.app = app end
+    end
+    lcd.invalidate()
+    return
+  end
+  if widget and not widget.app then
+    local okA, app = pcall(screen.new, APP_OPTS)
+    if okA then widget.app = app end
+  end
   local ok, err = pcall(core.wakeup)
   if not ok then core.setStatus("wakeup error: " .. tostring(err)) end
 
@@ -162,6 +226,7 @@ end
 -- Now the failure is at least visible: the error goes to the status line,
 -- which the next widget paint (including the empty-state screen) displays.
 local function widgetConfigure(widget)
+  if not loadModules() then lcd.invalidate() return end
   local ok, err = pcall(function()
     core.init()
     config.build(screen.confirmErase)

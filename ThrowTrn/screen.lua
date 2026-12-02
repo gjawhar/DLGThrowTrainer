@@ -1270,7 +1270,7 @@ function screen.new(opts)
         lcd.color(p.dim)
         draw.textAt(pad + math.floor(w * colN) + 2, y, tostring(row.ord) .. ".", w * (colA - colN))
         lcd.color(rec.st == "ok" and p.text or (rec.st == "low" and p.bad or p.high))
-        draw.textAt(pad + math.floor(w * colA), y, draw.fmt(rec.h, rec.u), w * (colB - colA))
+        draw.textAt(pad + math.floor(w * colA), y, draw.fmt(rec.h, core.unitOf(rec)), w * (colB - colA))
         if rec.st ~= "ok" then
           draw.textAt(pad + math.floor(w * colB), y,
             rec.st == "low" and "low" or "high", w * (colC - colB))

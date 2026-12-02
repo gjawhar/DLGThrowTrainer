@@ -597,5 +597,138 @@ do
   app.V.screen = 1
 end
 
+-- ---------------------------------------------------------------- Lua RAM (2026-12-01)
+
+print("\n-- Lua RAM: streamed reads, small records, modules loaded on demand")
+do
+  -- Every file handle goes through a proxy that refuses a non-numeric read
+  -- (Ethos rejects them) and counts handles left open.
+  local realOpen, open = io.open, 0
+  local maxRead, reads = 0, 0
+  local failPath                       -- reads of this file fail from the second chunk on
+  io.open = function(p, m)
+    local f = realOpen(p, m)
+    if not f then return nil end
+    open = open + 1
+    local closed, nRead = false, 0
+    return {
+      read = function(_, n)
+        assert(type(n) == "number", "non-numeric read " .. tostring(n))
+        nRead = nRead + 1
+        if failPath and p:find(failPath, 1, true) and nRead >= 2 then error("injected read error") end
+        if n > maxRead then maxRead = n end
+        reads = reads + 1
+        return f:read(n)
+      end,
+      write = function(_, ...) return f:write(...) end,
+      close = function() if not closed then closed = true; open = open - 1 end return f:close() end,
+    }
+  end
+
+  -- A log with CRLF endings, a comment, lines cut by every 2 KB chunk edge and
+  -- no newline after the last line: every throw must come back exactly.
+  local gid = core.S.gid
+  local f = realOpen("Files/launches.csv", "w")
+  local want, ts = {}, 1700000000
+  f:write("# comment line\r\n")
+  for i = 1, 400 do
+    ts = ts + 60
+    local h = 100 + (i * 7) % 300
+    want[#want + 1] = h
+    f:write(string.format("%d,%s,%d,ft,1,ok,%s", ts, gid, h, (i == 400) and "" or "\r\n"))
+  end
+  f:close()
+  f = realOpen("Files/events.csv", "w"); f:close()
+  core.S.memLogged = nil                -- as at a power-up (the first one's row is trimmed by now)
+  core.S.ready = false; core.init()
+  reads = 0
+  core.wakeup()
+  check(reads <= 2, "the first load slice reads 2 KB chunks for its lines, not the whole 14 KB file (" .. reads .. " reads)")
+  local steps = 0
+  while core.loading() and steps < 200 do core.wakeup(); steps = steps + 1 end
+  local same = (#core.S.launches == #want)
+  for i = 1, math.min(#want, #core.S.launches) do
+    if core.S.launches[i].h ~= want[i] then same = false end
+  end
+  check(same, "a CRLF log cut across 2 KB chunks loads every throw exactly (" .. #core.S.launches .. "/" .. #want .. ")")
+  check(maxRead == 2048, "files are read 2 KB at a time, never whole (largest read " .. maxRead .. ")")
+  check(open == 0, "no file handle left open after the load (" .. open .. ")")
+
+  local r = core.S.launches[1]
+  local nf = 0
+  for _ in pairs(r) do nf = nf + 1 end
+  check(nf == 4 and core.unitOf(r) == "ft" and not r.seed, "a loaded ft throw is a 4-field record (" .. nf .. ")")
+  check(diagHas("mem", "lua="), "a mem diag row reports Lua RAM once the log is in")
+
+  -- a read that fails part way loads nothing (as the whole-file read did),
+  -- never half a log or the cut-off line as a throw
+  failPath = "launches.csv"
+  core.S.ready = false; core.init()
+  while core.loading() do core.wakeup() end
+  failPath = nil
+  check(#core.S.launches == 0 and open == 0, "a launches.csv read error part way loads no throws (" .. #core.S.launches .. ")")
+  check(diagHas("io_error", "load"), "and says so in diag.csv")
+  core.S.ready = false; core.init()
+  while core.loading() do core.wakeup() end
+  check(#core.S.launches == #want, "the next load reads it all again")
+
+  -- a model switch half way through a load closes the file it was reading
+  core.S.ready = false; core.init()
+  core.wakeup()
+  check(core.loading() and open == 1, "a load in progress holds one file open")
+  core.S.ready = false; core.init()
+  check(open == 0, "restarting the load closes that file")
+  while core.loading() do core.wakeup() end
+
+  -- main.lua registers the widget without loading any module: Ethos runs
+  -- every installed script's main.lua at power-up, on every model.
+  local realLoadfile, loaded = loadfile, {}
+  loadfile = function(p, ...)
+    local f, e = realLoadfile(p, ...)
+    if f then loaded[#loaded + 1] = p end         -- modules found (absolute folders are tried first)
+    return f, e
+  end
+  local reg
+  system.registerWidget = function(t) reg = t end
+  collectgarbage(); collectgarbage()
+  local kb0 = collectgarbage("count")
+  realLoadfile("main.lua")().init()
+  collectgarbage(); collectgarbage()
+  local kbReg = collectgarbage("count") - kb0
+  check(reg and #loaded == 0, "registering loads no module (" .. #loaded .. " loaded)")
+  check(kbReg < 40, string.format("registering costs %.0f KB, not the whole app", kbReg))
+  local w1 = reg.create()
+  check(w1.app and #loaded == 4, "the first create loads the four modules (" .. #loaded .. ")")
+  local w2 = reg.create()
+  check(w2.app and #loaded == 4, "a second widget shares them")
+  drawn = {}; reg.wakeup(w1); reg.paint(w1)
+  check(not sawText("error"), "the created widget wakes and paints")
+
+  -- a module that will not load: the cell says so, and it recovers
+  os.rename("core.lua", "core.lua.bak")
+  local reg2
+  system.registerWidget = function(t) reg2 = t end
+  realLoadfile("main.lua")().init()
+  local w3 = reg2.create()
+  check(w3.app == nil, "create without its modules returns an empty widget")
+  drawn = {}; reg2.paint(w3)
+  check(sawText("failed to load"), "and the cell says it failed to load")
+  -- a core.lua that is not this app's (Wingman, Throw Trainer and Nice Flight!
+  -- all ship one) is refused, not run as this widget
+  local ff = io.open("core.lua", "w"); ff:write("return { VERSION = '9' }\n"); ff:close()
+  local w4 = (function() local r4; system.registerWidget = function(t) r4 = t end
+    realLoadfile("main.lua")().init(); local w = r4.create(); drawn = {}; r4.paint(w); return w end)()
+  check(w4.app == nil and sawText("failed to load"), "a sibling app's core.lua is refused")
+  os.remove("core.lua")
+  os.rename("core.lua.bak", "core.lua")
+  local realTime = os.time
+  os.time = function() return realTime() + 6 end
+  reg2.wakeup(w3)
+  os.time = realTime
+  check(w3.app ~= nil, "a later wakeup loads them and builds the app")
+  loadfile = realLoadfile
+  io.open = realOpen
+end
+
 print(string.format("\n%s (%d failure%s)", failures == 0 and "ALL PASSED" or "FAILED", failures, failures == 1 and "" or "s"))
 os.exit(failures == 0 and 0 or 1)
