@@ -128,8 +128,8 @@ This is what "making the scripts lighter" came down to.
   to catch the abort. [NiceFlight 1.1.4]
 - **Keep create tiny (< ~3k) whatever the log size.** create only resolves
   the folder, config and sources and starts a load; wakeup reads the log a
-  slice at a time (Nice Flight: 30 lines per wakeup through a `gmatch`
-  iterator kept between wakeups, < 10k per wakeup at 1000 flights). Screens
+  slice at a time (Nice Flight: 30 lines per wakeup through a streamed
+  line reader kept between wakeups, see 4b, < 10k per wakeup at 1000 flights). Screens
   show empty data and "loading" until it ends. Keep flight/throw detection
   running during the load: skipping it lost the flight-mode history and
   missed the first launch. Anything that reloads directly while a slice load
@@ -181,6 +181,36 @@ This is what "making the scripts lighter" came down to.
   1000 rows straight into the CSVs). Pin the harness clock to a fixed date:
   real-time clocks made tests fail when run near midnight. A pilot with a mixed install (old core.lua, new screen.lua)
   hit the old limit, so tell pilots to copy the whole folder.
+
+## 4b. Lua RAM
+
+- **Ethos kills Lua for "too much RAM".** An X20 Pro on 26.2.0 showed "Lua has
+  used too much RAM, it has been killed" (2026-12-01) with Nice Flight!,
+  Throw Trainer and Wingman 3.0 installed. The limit is not documented;
+  assume the heap is shared by every script and keep each app small.
+  [NiceFlight 1.1.5, TT 2.1.4]
+- **Ethos runs every installed script's main.lua at power-up, on every
+  model.** Modules loaded at the top of main.lua stay in RAM even on models
+  without the widget: compiled code is ~200-250 KB per app (lupa, 64-bit;
+  compiled size, not source size). Load them in the first create (or
+  configure/menu) instead: it costs ~500-700 VM instructions. Try relative
+  paths first, then `/scripts/<App>/` and `SCRIPTS:/<App>/`; paint a "failed
+  to load" line and retry from wakeup every few seconds if they will not load.
+- **Never hold a whole file.** Read 2 KB chunks with `f:read(2048)` and cut
+  lines out of them (a short chunk is the end), keeping one chunk at a time;
+  a slice load keeps that reader (and its open handle) between wakeups and
+  must close it when the load restarts (model switch, init again). Counting
+  rows: `gsub` per chunk, not over the file. The whole-file read held the
+  text twice (chunks + concat) and a string per line.
+- **Size the records you keep.** A table's hash part is a power of two sized
+  from its constructor: 6 named fields cost 8 slots, 4 cost 4. Leave rare
+  fields out of the constructor and set them only when present (Throw
+  Trainer's launch rows: unit only when not "ft", seed only on sample rows).
+  Do not keep per-row arrays for a recount you can do by reloading in wakeup
+  (Nice Flight's climb-size change). Bound any list that is sorted and cut at
+  the end of a load as it grows, not after.
+- **Log RAM in the field.** One `mem` diag row per power-up with
+  `collectgarbage("count")` after the log is in (it counts every script).
 
 ## 5. Time and debouncing
 

@@ -4,7 +4,7 @@
 
 local core = {}
 
-core.VERSION = "2.1.3"
+core.VERSION = "2.1.4"
 
 -- ---------------------------------------------------------------- constants
 
@@ -273,55 +273,80 @@ end
 -- vanished" symptom so far, repeatedly, across a completely different
 -- reboot each time. A failure to read one file should degrade gracefully,
 -- not take the whole app down again.
-local function readAll(f)
-  local chunks = {}
-  while true do
-    local chunk = f:read(2048)
-    if not chunk or chunk == "" then break end
-    chunks[#chunks + 1] = chunk
-    if #chunk < 2048 then break end   -- short read = end of file
-  end
-  return table.concat(chunks)
-end
-
--- The whole file as one string ("" when missing or unreadable).
-local function readText(base)
+-- A file's data lines, one per call, streamed: never the whole file in RAM,
+-- only the 2 KB chunk being split. Comment ("#") and empty lines are skipped.
+-- Only numeric reads work on Ethos (BEST_PRACTICES 1), so lines are cut from
+-- 2 KB chunks here; a short chunk is the end of the file. The handle closes
+-- at the end, on a read error, or when the caller calls the second return
+-- value (a load abandoned half way). Lua RAM was the limit on an X20 Pro
+-- (2026-12-01): the whole-file reads held the text twice, plus every line.
+local CHUNK = 2048
+local function openLines(base)
   local p = path(base)
-  if not p then return "" end
-  local f = io.open(p, "r")
-  if not f then return "" end
-  local ok, content = pcall(readAll, f)
-  pcall(function() f:close() end)
-  if not ok then
-    core.setStatus("read error (" .. base .. "): " .. tostring(content))
-    return ""
+  local f = p and io.open(p, "r")
+  if not f then return function() return nil end, function() end, function() return false end end
+  local buf, pos, eof, failed = "", 1, false, false
+  local function close()
+    if f then pcall(function() f:close() end) f = nil end
+    eof = true
   end
-  return content or ""
-end
-
--- Data lines of a file's text, one per call, comments skipped. The
--- iterator can be kept and resumed in a later wakeup (the boot load does).
-local function lineIter(content)
-  local it = content:gmatch("[^\r\n]+")
-  return function()
+  local function nextLine()
     while true do
-      local line = it()
-      if not line or string.sub(line, 1, 1) ~= "#" then return line end
+      local nl = string.find(buf, "\n", pos, true)
+      local line
+      if nl then
+        line = string.sub(buf, pos, nl - 1)
+        pos = nl + 1
+      elseif eof then
+        if pos > #buf then buf = "" return nil end
+        line = string.sub(buf, pos)
+        pos = #buf + 1
+      else
+        local ok, chunk = pcall(function() return f:read(CHUNK) end)
+        if not ok then
+          core.setStatus("read error (" .. base .. "): " .. tostring(chunk))
+          failed, chunk = true, nil
+        end
+        if not chunk or chunk == "" or #chunk < CHUNK then close() end
+        buf = string.sub(buf, pos) .. (chunk or "")
+        pos = 1
+      end
+      if line then
+        if string.byte(line, -1) == 13 then line = string.sub(line, 1, -2) end   -- CRLF
+        if line ~= "" and string.byte(line, 1) ~= 35 then return line end      -- 35 = "#"
+      end
     end
   end
+  return nextLine, close, function() return failed end
 end
 
+-- Every data line, split. A read that fails part way returns no rows, as
+-- the whole-file read did, so no caller rewrites a file from half of it.
 local function readRows(base)
   local rows = {}
-  for line in lineIter(readText(base)) do rows[#rows + 1] = splitLine(line) end
+  local nextLine, _, failed = openLines(base)
+  for line in nextLine do rows[#rows + 1] = splitLine(line) end
+  if failed() then return {} end
   return rows
 end
 
--- Row count without parsing a row: one gsub, a handful of VM instructions
--- for any file size. Parsing diag.csv just to count it cost ~15k at every
--- boot (2026-11-28).
+-- Row count, 2 KB at a time: the whole diag.csv was read into one string
+-- just to count it.
 local function countLines(base)
-  local _, n = string.gsub(readText(base), "\n", "")
+  local p = path(base)
+  local f = p and io.open(p, "r")
+  if not f then return 0 end
+  local n = 0
+  pcall(function()
+    while true do
+      local chunk = f:read(2048)
+      if not chunk or chunk == "" then break end
+      local _, k = string.gsub(chunk, "\n", "")
+      n = n + k
+      if #chunk < 2048 then break end
+    end
+  end)
+  pcall(function() f:close() end)
   return n
 end
 
@@ -434,7 +459,7 @@ diag = function(code, detail)
   S.diagCount = S.diagCount + 1
   if S.diagCount > DIAG_CAP + DIAG_SLACK then
     local rows = {}
-    for line in lineIter(readText("diag")) do rows[#rows + 1] = line end
+    for line in openLines("diag") do rows[#rows + 1] = line end
     local kept = {}
     for i = math.max(1, #rows - DIAG_CAP + 1), #rows do kept[#kept + 1] = rows[i] end
     rewrite("diag", kept)
@@ -712,18 +737,21 @@ local function deriveBaselineGrp()
   S.baselineGrp = g
 end
 
+-- A loaded launch is the smallest table that holds it: four fields, so Lua
+-- gives it a 4-slot hash instead of 8. "u" is set only when the row's unit
+-- is not "ft" and "seed" only on sample rows (readers take a missing u as
+-- "ft", see core.unitOf, and a missing seed as false). A season of throws
+-- was ~1 MB of these at 5000 rows; Lua RAM ran out on an X20 Pro 2026-12-01.
 local function launchFromRow(r)
-  return {
-    ts  = tonumber(r[1]) or 0,
-    h   = tonumber(r[3]) or 0,
-    u   = r[4] or S.unit,
-    grp = tonumber(r[5]) or 1,
-    st  = r[6] or "ok",
-    seed = (r[7] == "1"),   -- sample data, see core.seedDemo; absent on
-                             -- older rows, tonumber-free so a blank or
-                             -- missing field just reads as false
-  }
+  local rec = { ts = tonumber(r[1]) or 0, h = tonumber(r[3]) or 0,
+                grp = tonumber(r[5]) or 1, st = r[6] or "ok" }
+  local u = r[4]
+  if u == nil or u == "" then u = S.unit end
+  if u ~= "ft" then rec.u = u end
+  if r[7] == "1" then rec.seed = true end   -- sample data, see core.seedDemo
+  return rec
 end
+function core.unitOf(rec) return rec.u or "ft" end
 
 local function eventFromRow(r)
   return {
@@ -2202,7 +2230,21 @@ end
 -- and, after a power-up, a "power" event closes the open group.
 local LOAD_SLICE = 60
 
+-- Lua RAM in use once the log is in, one diag row per power-up: Ethos
+-- killed Lua for "too much RAM" on an X20 Pro (2026-12-01) and nothing
+-- recorded how close each app ran. Shared by every script, so the figure
+-- includes the other widgets.
+local function memRow()
+  if S.memLogged then return end
+  S.memLogged = true
+  local ok, kb = pcall(collectgarbage, "count")
+  if ok and type(kb) == "number" then
+    diag("mem", string.format("lua=%dK launches=%d", math.floor(kb), #S.launches))
+  end
+end
+
 local function startLoad(fresh, boot)
+  if S.load and S.load.close then S.load.close() end   -- a load restarted half way
   loadConfig()
   S.launches, S.events = {}, {}
   core.touch()
@@ -2214,7 +2256,7 @@ local function bootLoadStep()
   local ld = S.load
   local budget = LOAD_SLICE
   while not ld.done and budget > 0 do
-    if not ld.next then ld.next = lineIter(readText(ld.stage)) end
+    if not ld.next then ld.next, ld.close = openLines(ld.stage) end
     local line = ld.next()
     if line then
       logLine((ld.stage == "launches") and ld.launches or ld.events,
@@ -2245,6 +2287,7 @@ local function bootLoadStep()
   else
     S.load = nil
     core.currentGroup()
+    memRow()
   end
 end
 

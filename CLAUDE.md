@@ -380,6 +380,20 @@ with `debug.sethook` on a 40-set log and fails above 12k for main and 40k
 for all four screens. Never read a file or scan the whole log inside a
 paint; measure any new screen the same way before shipping.
 
+## Lua RAM (2.1.4, 2026-12-01)
+
+An X20 Pro on 26.2.0 showed "Lua has used too much RAM, it has been killed"
+with Nice Flight! and Wingman 3.0 also installed. main.lua now loads the four
+modules in the first create (or configure), not at the top: Ethos runs every
+main.lua at power-up on every model, so ~210 KB of compiled code sat in RAM on
+models without the widget. Files are streamed (`openLines`: 2 KB chunks,
+lines cut out, the reader kept between load wakeups and closed when
+`startLoad` restarts). Loaded launch rows are 4-field tables (`u` only when
+not "ft", read through `core.unitOf`; `seed` only on sample rows): ~40% less
+per throw. A `mem` diag row gives Lua RAM once per power-up. Still whole-file:
+the rewrite paths (undo, erase, seed purge, trim at LOG_CAP) parse the file
+into rows. Shared rule: BEST_PRACTICES.md 4b.
+
 ## create() is capped too: the log loads in wakeup (2.1.3, 2026-11-28)
 
 An X20 Pro on Ethos 26.2.0 killed Nice Flight!'s create ("Max instructions
