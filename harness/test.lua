@@ -605,14 +605,17 @@ do
   -- (Ethos rejects them) and counts handles left open.
   local realOpen, open = io.open, 0
   local maxRead, reads = 0, 0
+  local failPath                       -- reads of this file fail from the second chunk on
   io.open = function(p, m)
     local f = realOpen(p, m)
     if not f then return nil end
     open = open + 1
-    local closed = false
+    local closed, nRead = false, 0
     return {
       read = function(_, n)
         assert(type(n) == "number", "non-numeric read " .. tostring(n))
+        nRead = nRead + 1
+        if failPath and p:find(failPath, 1, true) and nRead >= 2 then error("injected read error") end
         if n > maxRead then maxRead = n end
         reads = reads + 1
         return f:read(n)
@@ -657,6 +660,18 @@ do
   check(nf == 4 and core.unitOf(r) == "ft" and not r.seed, "a loaded ft throw is a 4-field record (" .. nf .. ")")
   check(diagHas("mem", "lua="), "a mem diag row reports Lua RAM once the log is in")
 
+  -- a read that fails part way loads nothing (as the whole-file read did),
+  -- never half a log or the cut-off line as a throw
+  failPath = "launches.csv"
+  core.S.ready = false; core.init()
+  while core.loading() do core.wakeup() end
+  failPath = nil
+  check(#core.S.launches == 0 and open == 0, "a launches.csv read error part way loads no throws (" .. #core.S.launches .. ")")
+  check(diagHas("io_error", "load"), "and says so in diag.csv")
+  core.S.ready = false; core.init()
+  while core.loading() do core.wakeup() end
+  check(#core.S.launches == #want, "the next load reads it all again")
+
   -- a model switch half way through a load closes the file it was reading
   core.S.ready = false; core.init()
   core.wakeup()
@@ -668,7 +683,11 @@ do
   -- main.lua registers the widget without loading any module: Ethos runs
   -- every installed script's main.lua at power-up, on every model.
   local realLoadfile, loaded = loadfile, {}
-  loadfile = function(p, ...) loaded[#loaded + 1] = p return realLoadfile(p, ...) end
+  loadfile = function(p, ...)
+    local f, e = realLoadfile(p, ...)
+    if f then loaded[#loaded + 1] = p end         -- modules found (absolute folders are tried first)
+    return f, e
+  end
   local reg
   system.registerWidget = function(t) reg = t end
   collectgarbage(); collectgarbage()
@@ -694,6 +713,13 @@ do
   check(w3.app == nil, "create without its modules returns an empty widget")
   drawn = {}; reg2.paint(w3)
   check(sawText("failed to load"), "and the cell says it failed to load")
+  -- a core.lua that is not this app's (Wingman, Throw Trainer and Nice Flight!
+  -- all ship one) is refused, not run as this widget
+  local ff = io.open("core.lua", "w"); ff:write("return { VERSION = '9' }\n"); ff:close()
+  local w4 = (function() local r4; system.registerWidget = function(t) r4 = t end
+    realLoadfile("main.lua")().init(); local w = r4.create(); drawn = {}; r4.paint(w); return w end)()
+  check(w4.app == nil and sawText("failed to load"), "a sibling app's core.lua is refused")
+  os.remove("core.lua")
   os.rename("core.lua.bak", "core.lua")
   local realTime = os.time
   os.time = function() return realTime() + 6 end
