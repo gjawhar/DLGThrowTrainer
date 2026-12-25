@@ -529,6 +529,40 @@ scenario("coach.csv unreadable, saved in the other units", function()
   boot(); check(core("nf").S.cfg.niceHeight == 180 and core("tt").S.cfg.floor == 12 and HOST.mode() == "nf", "nor after a restart")
 end)
 
+scenario("the card is silent for a while at power-up", function()
+  for _, secs in ipairs({ 3, 7, 20 }) do
+    FS.files, FS.fault = {}, nil
+    own(200, "nf", "m"); put("nf_config.csv", "*,units,m\n*,niceHeight,180\n*,climb,20\n"); put("tt_config.csv", "G1,floor,12,m\n")
+    local bad = true
+    FS.fault = function(p, m) if bad and p:find("DLGCoach/Files") then return m == "writing" and "write" or "open" end end
+    powerOn(); tick(secs); bad = false; tick(30); settle()
+    local ok = HOST.units() == "m" and core("nf").S.cfg.niceHeight == 180 and core("nf").S.cfg.climb == 20 and core("tt").S.cfg.floor == 12
+    boot()
+    check(ok and HOST.units() == "m" and HOST.mode() == "nf" and core("nf").S.cfg.niceHeight == 180 and core("tt").S.cfg.floor == 12, secs .. " s: every setting is as saved, after a restart too")
+  end
+end)
+
+scenario("settings that look missing while the card doesn't answer", function()
+  own(200, "tt", "ft"); put("nf_config.csv", "*,units,ft\n*,niceHeight,900\n*,niceTimeMin,20\n"); put("tt_config.csv", "G1,floor,70,ft\n")
+  local bad = true
+  FS.fault = function(p, m) if bad and (p:find("config.csv", 1, true) or p:find("none.tmp", 1, true)) then return "open" end end
+  powerOn(); tick(3); bad = false; settle(); tick(8)
+  check(core("nf").S.cfg.niceHeight == 900 and core("nf").S.cfg.niceTimeMin == 20 and core("tt").S.cfg.floor == 70, "they are asked for again")
+end)
+
+scenario("Ethos doesn't call for minutes in flight", function()
+  own(20, "tt", "ft"); powerOn(); settle(); launch(140); tick(10); NOW = NOW + 300; tick(10); land(); tick(5)
+  local dur = tonumber(data("nf_flights.csv"):match("([^\n]*)\n$"):match("^[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,(%d+)"))
+  check(dur > 315 and dur < 345, "that is flight time too (" .. dur .. ")")
+end)
+
+scenario("the minimum height and its unit are saved as one row", function()
+  own(20, "tt", "m"); powerOn(); settle(); core("tt").S.cfg.floor = 18; core("tt").saveConfig(); tick(3)
+  check(data("tt_config.csv"):find("G1,floor,18,m\n", 1, true) and not data("tt_config.csv"):find("floorU"), "one row")
+  HOST.setUnits("ft"); tick(3); settle(); check(core("tt").S.cfg.floor == 59, "converted with the units")
+  boot(); check(core("tt").S.cfg.floor == 59, "and after a restart")
+end)
+
 scenario("no data folder, throws, then the units are changed", function()
   own(50, "tt", "ft"); local bad = true
   FS.fault = function(p) if bad and p:find("DLGCoach/Files") then return "open" end end
@@ -591,7 +625,7 @@ scenario("the running totals are the same as a fresh count", function()
     local out = {}
     for k, v in pairs(I) do
       if type(v) == "table" then for g, x in pairs(v) do if x ~= 0 then out[#out + 1] = k .. "." .. g .. "=" .. tostring(type(x) == "table" and x.ts or x) end end
-      elseif k ~= "key" then out[#out + 1] = k .. "=" .. tostring(v) end
+      elseif k ~= "key" and k ~= "beforeKey" and k ~= "before" then out[#out + 1] = k .. "=" .. tostring(v) end
     end
     table.sort(out); return table.concat(out, " ")
   end

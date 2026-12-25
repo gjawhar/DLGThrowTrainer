@@ -605,7 +605,8 @@ function screen.new(opts)
     lcd.color(p.dim)
     draw.textAt(pad, pad, "REVIEW LOG - newest first", w - pad * 2)
 
-    local entries = buildLogRows()
+    local entries = logRowsCache
+    if not entries then return end              -- just opened: the next wakeup builds them
     local total = #entries
     if total == 0 then
       local status, fault = core.status()
@@ -632,14 +633,12 @@ function screen.new(opts)
     -- logTop forward (dropping older rows off the top) while the selected
     -- row still doesn't fit in the space below the header.
     local avail = h - (pad + headerH) - m.pad - footerH
-    local function spanHeight(from, to)
-      local s = 0
-      for i = from, to do s = s + logRowHeight(entries[i], line) end
-      return s
+    local top, used = V.logSel, logRowHeight(entries[V.logSel], line)
+    while top > V.logTop and used + logRowHeight(entries[top - 1], line) <= avail do
+      top = top - 1
+      used = used + logRowHeight(entries[top], line)
     end
-    while V.logTop < V.logSel and spanHeight(V.logTop, V.logSel) > avail do
-      V.logTop = V.logTop + 1
-    end
+    V.logTop = top
 
     -- Shared column grid for throw rows: ordinal, height, status, time, set.
     local colN, colA, colB, colC, colD = 0.00, 0.07, 0.20, 0.50, 0.74

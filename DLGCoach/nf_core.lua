@@ -139,25 +139,27 @@ core.timeScale = timeScale
 local function clock() return (os.time() + S.clockShift) * timeScale() end
 
 -- The clock was set while flying: the flight clock goes on as if it hadn't been.
+-- (A smaller step forward may be Ethos not calling for a while: that is flight time.)
 local function followClock(now)
   local was = S.lastTime or now
-  if S.F and (now < was or now > was + 60) then S.clockShift = S.clockShift + was - now
+  if S.F and (now < was or now > was + 3000) then S.clockShift = S.clockShift + was - now
   elseif not S.F then S.clockShift = 0 end
   S.lastTime = now
 end
 
+local due                                   -- files.lua's, below
 function core.setStatus(text) S.status = text; S.statusAt = os.time() end
 -- Second value true: a fault, to be drawn in the warning colour.
 function core.ownStatus()
-  if S.status and os.time() - S.statusAt <= STATUS_SEC then return S.status end
+  if S.status and not due(S.statusAt + STATUS_SEC + 1) then return S.status end
   -- one slow read is not worth a warning: it says "loading" for the first 2 s
   local rf = S.readFail
-  if rf and os.time() - rf.since >= 2 then
+  if rf and due(rf.since + 2) then
     local n = #S.held
     return "can't read saved " .. rf.what .. " - retrying"
       .. (n > 0 and string.format(" (%d flight%s waiting)", n, n == 1 and "" or "s") or ""), true
   end
-  if S.unsavedSince and next(S.unsaved) and os.time() - S.unsavedSince >= 2 then
+  if S.unsavedSince and next(S.unsaved) and due(S.unsavedSince + 2) then
     return "can't save " .. ((S.unsaved.flights or S.unsaved.badges) and "flights" or "settings") .. " - retrying", true
   end
   if S.ioError then return "storage: " .. S.ioError, true end
@@ -168,7 +170,7 @@ end
 -- What the status line says: a fault of the other mode's too, both record.
 function core.status()
   local text, fault = core.ownStatus()
-  if not fault and not (S.status and os.time() - S.statusAt <= STATUS_SEC) then
+  if not fault and (text == nil or text ~= S.status) then
     local other = host.faultOf("tt")
     if other then return other, true end
   end
@@ -196,7 +198,8 @@ local files = host.files(S, {
 })
 local splitLine, openLines, readRows = files.splitLine, files.openLines, files.readRows
 local append, appendRow, refuse, TORN = files.append, files.appendRow, files.refuse, files.TORN
-local readFailed, readWorked, due = files.readFailed, files.readWorked, files.due
+local readFailed, readWorked = files.readFailed, files.readWorked
+due = files.due
 core.readRows = readRows
 
 -- Files/nf_diag.csv: ts,model,code,detail. Event-driven only, never per
@@ -284,7 +287,7 @@ local function readConfig()
     local line = r.next()
     if not line then
       local why = r.failed()
-      if why and why ~= "missing" then return nil, why end
+      if why and (why ~= "missing" or not files.reallyMissing("config")) then return nil, why end
       local q = S.unsaved.config or {}                 -- rows still waiting to be saved
       for i = 1, #q do take(q[i]) end
       if not r.saved then unitsAre("ft") end
@@ -304,7 +307,7 @@ local function loadConfig()
   S.cfgRetryAt = os.time() + (S.cfgRead and 0 or 1)
   local same = S.cfgPending and S.cfgPending == S.model
   if not cfg then
-    if saved then readFailed("settings", "config", saved) end
+    if saved and saved ~= "missing" then readFailed("settings", "config", saved) end
     if not same then                                   -- another plane: only the sensor is its own
       S.cfgPending = S.model
       S.cfg.rxSensor, S.cfgFile.rxSensor = nil, nil
@@ -323,6 +326,7 @@ local function loadConfig()
   S.cfgFile.units = saved
   S.cfgPending = false
   readWorked("settings")
+  if S.acc and S.acc.climb ~= cfg.climb then S.reloadFlights = true end      -- the thermals were counted with another
   if next(edits) then
     for k, v in pairs(edits) do cfg[k] = v end
     writeConfig()

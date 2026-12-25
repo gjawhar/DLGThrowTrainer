@@ -94,7 +94,9 @@ local TORN = "#torn"
 local function logCut(commas)
   return function(line)
     local _, n = string.gsub(line, ",", "")
-    return n >= commas and string.sub(line, -1) == "," and "\n" or TORN .. "\n"
+    local whole = n >= commas and string.sub(line, -1) == ","
+      and not string.find(line, ",revert,", 1, true)      -- Throw Trainer's, that one ends in a set number
+    return whole and "\n" or TORN .. "\n"
   end
 end
 local CUT = {
@@ -425,7 +427,18 @@ local function readWorked(what)
   S.readFail = nil
 end
 
-return { due = due, splitLine = splitLine, openLines = openLines, readRows = readRows, countLines = countLines,
+-- A settings file that isn't there: believed at once when the radio says so in
+-- words, else only after MISS_TRIES looks (one a second), in case it is the card
+-- that doesn't answer.
+local MISS_TRIES = 5
+local missed = {}
+local function reallyMissing(base)
+  if S.errSays then return true end
+  missed[base] = (missed[base] or 0) + 1
+  return missed[base] > MISS_TRIES
+end
+
+return { due = due, reallyMissing = reallyMissing, splitLine = splitLine, openLines = openLines, readRows = readRows, countLines = countLines,
          fileInfo = fileInfo, path = path, appendLine = appendLine, flush = flush, append = append,
          appendRow = appendRow, pollUnsaved = pollUnsaved, trimDiag = trimDiag, refuse = refuse, diag = diag,
          touch = touch, readFailed = readFailed, readWorked = readWorked, TORN = TORN,

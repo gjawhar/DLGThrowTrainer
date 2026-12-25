@@ -474,9 +474,11 @@ local function writeConfig()
   S.cfgSaveAt = nil
   local gid = core.configGid()
   if not gid or not S.dir or S.cfgRead then return end    -- loadConfig saves it when it is done
-  if S.cfg.floor ~= S.cfgFile.floor then S.cfgFile.floorU = nil end   -- saved together
-  for k, v in pairs(S.cfg) do
-    if v ~= S.cfgFile[k] and type(v) ~= "table" then appendRow("config", { gid, k, tostring(v), "" }) end
+  if S.cfg.floorU ~= S.cfgFile.floorU then S.cfgFile.floor = nil end
+  for k, v in pairs(S.cfg) do              -- the minimum height and its unit are one row: never half saved
+    if v ~= S.cfgFile[k] and type(v) ~= "table" and k ~= "floorU" then
+      appendRow("config", { gid, k, tostring(v), k == "floor" and S.cfg.floorU or "" })
+    end
   end
   for k in pairs(S.cfgFile) do
     if S.cfg[k] == nil then appendRow("config", { gid, k, "", "" }) end
@@ -500,13 +502,14 @@ local function readConfig(gid)
     if string.sub(line, 1, #head) == head and string.sub(line, -#TORN) ~= TORN then
       local f = splitLine(line)
       r.vals[f[2]] = f[3] or ""
+      if f[2] == "floor" and f[4] and f[4] ~= "" then r.vals.floorU = f[4] end
     end
   end
   for _ = 1, CFG_SLICE do
     local line = r.next()
     if not line then
       local why = r.failed()
-      if why and why ~= "missing" then return nil, why end
+      if why and (why ~= "missing" or not files.reallyMissing("config")) then return nil, why end
       local q = S.unsaved.config or {}        -- rows still waiting to be saved
       for i = 1, #q do take(q[i]) end
       return r.vals
@@ -523,7 +526,7 @@ local function loadConfig()
   if gid and S.dir then vals, why = readConfig(gid)
   elseif S.cfgRead then S.cfgRead.close(); S.cfgRead = nil end
   S.cfgRetryAt = os.time() + (S.cfgRead and 0 or 1)
-  if why then readFailed("settings", "config", why) end
+  if why and why ~= "missing" then readFailed("settings", "config", why) end
   local edits = {}
   if S.cfgPending and S.cfgPending == S.modelId then
     if not vals or not gid then return end                  -- still not
@@ -894,10 +897,13 @@ end
 -- undo is skipped rather than reported as an empty Before.
 function core.beforeGroup()
   local I = index()
-  for g = I.cur - 1, 1, -1 do
-    if (I.counts[g] or 0) > 0 then return g end
+  if I.beforeKey ~= I.key then
+    I.beforeKey, I.before = I.key, nil
+    for g = I.cur - 1, 1, -1 do
+      if (I.counts[g] or 0) > 0 then I.before = g break end
+    end
   end
-  return nil
+  return I.before
 end
 
 -- The set COMPARE's top row averages: the last set with throws BEFORE the
@@ -942,6 +948,7 @@ end
 -- for this several times and the answer only changes when the log does.
 local statsUncached
 function core.stats(barCount)
+  S.barsAsked = barCount
   local I = index()
   local key = tostring(barCount or 12) .. "/" .. tostring(S.cfg.window or 20) .. "/" .. tostring(S.unit)
   local c = S.statsCache
@@ -1092,16 +1099,16 @@ function core.logUnread() return S.readFail ~= nil and S.readFail.what == "throw
 
 -- Second value true: a fault, to be drawn in the warning colour.
 function core.ownStatus()
-  if S.status and os.time() - (S.statusAt or 0) > STATUS_SEC then S.status = nil end
+  if S.status and due(S.statusAt + STATUS_SEC + 1) then S.status = nil end
   if S.status then return S.status end
   -- one slow read or write is not worth a warning: 2 s are
   local rf = S.readFail
-  if rf and os.time() - rf.since >= 2 then
+  if rf and due(rf.since + 2) then
     local n = #S.held
     return "can't read saved " .. rf.what .. " - retrying"
       .. (n > 0 and string.format(" (%d throw%s waiting)", n, n == 1 and "" or "s") or ""), true
   end
-  if S.unsavedSince and next(S.unsaved) and os.time() - S.unsavedSince >= 2 then
+  if S.unsavedSince and next(S.unsaved) and due(S.unsavedSince + 2) then
     local u = S.unsaved
     return "can't save " .. ((u.launches or u.events or u.gliders) and "throws" or "settings") .. " - retrying", true
   end
@@ -1962,7 +1969,7 @@ function core.setUnits()
   local edited = S.cfg.floor ~= S.cfgFile.floor
   applyUnitDefaults()
   -- not read yet: a height nobody touched must not count as a change to save
-  if S.cfgPending and not edited then S.cfgFile.floor, S.cfgFile.floorU = S.cfg.floor, S.cfg.floorU end
+  if (S.cfgPending or not S.dir) and not edited then S.cfgFile.floor, S.cfgFile.floorU = S.cfg.floor, S.cfg.floorU end
   if not (S.load and S.load.stage == "identity") then startLoad(false, false) end
 end
 
@@ -2108,6 +2115,7 @@ stashThrows = function()
     local r = S.launches[i]
     if not r.seed and r.seq then
       S.held[#S.held + 1] = { h = r.h, u = core.unitOf(r), ts = r.ts, modelId = S.modelId, name = S.name }
+      r.seq = nil                 -- once
     end
   end
 end
@@ -2284,15 +2292,15 @@ function core.wakeup()
   -- settling window after the last captureSetupBaseline has passed. Also
   -- naturally covers a rudSrc that only resolved on a retry above -- it
   -- just gets read whenever it first exists after the window.
-  if S.baseRud == nil and S.rudSrc and os.time() >= (S.rudBaselineAt or 0) then
+  if S.baseRud == nil and S.rudSrc and due(S.rudBaselineAt or 0) then
     S.baseRud = srcValue(S.rudSrc)
     diag("rud_base", "v=" .. tostring(S.baseRud))
   end
 
   -- the log loads a slice per wakeup after boot or a model switch. Every
   -- poller below keeps running meanwhile (skipping them lost Nice Flight!'s
-  -- flight-mode history); anything that would change the log (a capture, a
-  -- setup mark, a key) finishes the load first via ensureLoaded.
+  -- flight-mode history); what would change the log waits: a
+  -- throw in S.held, a key says "still loading".
   if S.load and not S.cfgRead and not S.wait then bootLoadStep() end    -- one slice a wakeup: settings first (S.wait: Nice Flight!'s)
   files.pollUnsaved()
   files.trimDiag()
@@ -2304,6 +2312,7 @@ function core.wakeup()
   pollScheduledCapture()
   pollSwitches()
   core.pollSetupChange()
+  if S.barsAsked and not S.load then core.stats(S.barsAsked) end   -- counted here, not in the paint that follows a throw
 end
 
 return core

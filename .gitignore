@@ -5,3 +5,4 @@ ThrowTrn/Files/*.csv
 DLGCoach/Files/*.csv
 qa-out/
 qa-card/
+__pycache__/

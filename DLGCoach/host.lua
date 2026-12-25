@@ -109,7 +109,7 @@ end
 -- Until the pilot chooses, the units are those of the first altitude sensor
 -- the app sees.
 function host.sensorUnit(u)
-  if set.units or wantUnits or setUnread then return end
+  if not u or set.units or wantUnits or setUnread then return end
   if stage == "ready" then wantUnits = u else set.units = u; saveSet() end
 end
 
@@ -226,6 +226,9 @@ local STEPS = {
       -- gone after the first run is odd, but costs no more than one question
       local odd = why == "missing" and tries < 2 and setFiles.fileInfo(host.dir .. "imported.csv")
       if odd or not ok and tries < TRIES then again() return end
+      if late and not setUnread then host.sensorUnit(tt.S.altSrc and tt.S.sensorUnit) end
+    else
+      setUnread = true               -- not chosen yet is something else than not known yet
     end
     tries, stage = 0, "import"
   end,
@@ -239,8 +242,8 @@ local STEPS = {
     import = nil
     stage = "tt"
   end,
-  tt = function() tt = tt or load("tt_core.lua", host); tt.init(); if late then tt.cardBack() end stage = "nf" end,
-  nf = function() nf = nf or load("nf_core.lua", host); nf.init(); if late then nf.cardBack() end late = false; stage = "settings" end,
+  tt = function() tt = tt or load("tt_core.lua", host); tt.init(); if late then tt.setUnits(); tt.cardBack() end stage = "nf" end,
+  nf = function() nf = nf or load("nf_core.lua", host); nf.init(); if late then nf.unitsFound(host.units()); nf.cardBack() end late = false; stage = "settings" end,
   settings = function()
     settings = load("settings.lua", host)
     asking = set.day ~= today()
@@ -415,7 +418,7 @@ function host.wakeup(widget)
       if host.dir then late, stage = true, "files" return end
     end
     if host.dir then setFiles.pollUnsaved() end
-    if setUnread and due(host.setRetryAt) then
+    if host.dir and setUnread and due(host.setRetryAt) then
       local before = host.units()
       if readSet() and host.units() ~= before then tt.setUnits(); nf.unitsFound(host.units()) end
       if not setUnread and tt.S.altSrc then host.sensorUnit(tt.S.sensorUnit) end     -- none saved: the sensor's
