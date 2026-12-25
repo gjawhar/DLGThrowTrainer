@@ -58,7 +58,8 @@ def model(base, widgets, layout, only=None):
     m = json.loads(json.dumps(base))
     ref = lambda c, n: {"category": c, "member": n}
     def ls(name, source):
-        return {"key": "gt", "name": name, "comment": "", "values": [source, 50], "negative": False, "activeCondition": None,
+        return {"key": "gt", "name": name, "comment": "", "values": [source, 50], "negative": False,
+                "activeCondition": ref("always_on", 0),    # null means never
                 "delayOn": 0, "delayOff": 0, "minDuration": 0, "maxDuration": 0, "confirmOn": False, "confirmOff": False, "checkInterval": 0}
     m["name"] = "Bull Nose"
     # the sticks work the made-up plane: 0 launch button, 1 Zoom, 2 Landing; SD-SF stay off
@@ -192,7 +193,8 @@ finally:
 for l in LOG:
     if "QA coach" in l: note(l)
 bad = [l for l in LOG if re.search(r"attempt to|stack traceback|\.lua:\d+:|Max instructions|too much RAM|rror", l)]
-check(not bad, "no script errors in the radio's log " + " / ".join(bad[:6])[:900])
+if WHAT == "coach": check(not bad, "no script errors in the radio's log " + " / ".join(bad[:6])[:900])
+else: note("today's app, for comparison only: %d script errors %s" % (len(bad), " / ".join(bad[:6])[:900]))
 for p in glob.glob(CARD + "/documents/*.png"): shutil.copy(p, OUT)
 text = "\n".join(notes)
 open(OUT + "/summary.txt", "w").write(text)
