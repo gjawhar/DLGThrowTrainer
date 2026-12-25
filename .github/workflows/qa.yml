@@ -1,0 +1,34 @@
+# Checks on every push to a branch other than main. Made-up data only: this
+# repository is public, so no model files and no real flight logs, ever.
+name: QA
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  ETHOS: 26.2.1       # the exact simulator version, never "newest"
+  TZ: UTC
+jobs:
+  harness:
+    name: Harness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q lupa && python3 harness/run.py
+  files:
+    name: File calls on the simulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: git clone --depth 1 https://github.com/FrSkyRC/ethos-tools.git ../ethos-tools
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ethos-tools, key: ethos-sim-X20RS-26.2.1 }
+      - env: { GITHUB_TOKEN: "${{ github.token }}" }
+        run: qa/sim/run_files.sh ../ethos-tools X20RS $ETHOS

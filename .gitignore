@@ -2,3 +2,5 @@
 ThrowTrn/Files/*.csv
 
 .DS_Store
+qa-out/
+qa-card/
