@@ -62,6 +62,8 @@ def model(base, widgets, layout, only=None):
                 "activeCondition": ref("always_on", 0),    # null means never
                 "delayOn": 0, "delayOff": 0, "minDuration": 0, "maxDuration": 0, "confirmOn": False, "confirmOff": False, "checkInterval": 0}
     m["name"] = "Bull Nose"
+    # a second press of FS4 is only a new press on switches that spring back
+    if "functionSwitches" in m: m["functionSwitches"].update(config="multi_moment_switches", state=0)
     # the sticks work the made-up plane: 0 launch button, 1 Zoom, 2 Landing; SD-SF stay off
     m["logicSwitches"] = [ls(n, ref(c, i)) for n, c, i in
                           (("MOM_LAUNCH", "analog", 0), ("ZOOM_MODE", "analog", 1), ("LANDING_MODE", "analog", 2),
@@ -174,7 +176,9 @@ try:
         check(saved_mode() == "nf", "the question's answer is saved")
         macro("switch")
         check(saved_mode() == "tt", "settings switch to Throw Trainer")
+        ev = len(rows(read(F + "tt_events.csv")))
         macro("inair")
+        check(len(rows(read(F + "tt_events.csv"))) == ev and not re.search(r",change,", "\n".join(rows(read(F + "tt_events.csv"))[-3:])), "no setup change marked by an ENTER too many")
         check(saved_mode() == "nf", "a switch asked for in the air happens after landing")
         nf2, tt2 = len(rows(read(F + "nf_flights.csv"))), len(rows(read(F + "tt_launches.csv")))
         check(nf2 == nf1 + 1 and tt2 == tt1 + 1, f"and that flight is in both logs ({nf2}, {tt2})")

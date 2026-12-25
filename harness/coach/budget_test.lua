@@ -61,7 +61,14 @@ for _, mode in ipairs({ "tt", "nf" }) do
   launch(120); SIM.alt = 640; tick(20); SIM.alt = 100; tick(5); SIM.alt = 700; tick(20); land(); tick(5)
   tick = t
 end
-for _, k in ipairs({ "create", "wakeup while loading", "wakeup, steady", "wakeup, new screen", "wakeup in flight", "wakeup while switching", "paint", "paint, Nice Flight!", "event", "settings page" }) do
+-- what changes the log: neither the key press nor the paint after it may walk all of it
+HOST.requestSwitch("tt"); go("wakeup while switching", 5, 10000); W, H = 800, 480
+local c = core("tt")
+local function act(what, f) note("change to the log", count(f), 3000, what); paint("after " .. what); go("wakeup, steady", 2, 5000) end
+act("mark", c.change); act("cancel", c.change); act("mark again", c.change); act("undo mark", c.undo)
+act("throw", function() c.recordLaunch(126, "ft") end); act("undo throw", c.undo)
+act("accept", c.acceptBaseline); act("undo accept", c.undo); act("erase", c.erase)
+for _, k in ipairs({ "change to the log", "create", "wakeup while loading", "wakeup, steady", "wakeup, new screen", "wakeup in flight", "wakeup while switching", "paint", "paint, Nice Flight!", "event", "settings page" }) do
   local w = worst[k]
   local over = w[1] > w[2]
   if over then failed = failed + 1 end

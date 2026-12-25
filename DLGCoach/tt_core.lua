@@ -298,7 +298,7 @@ local function bindIdentity(acceptMissing)
     flush("gliders")
     local rows, why = readRows("gliders")
     if not rows then return nil, why end
-    local q = S.unsaved.gliders or {}        -- rows still waiting to be saved
+    local q, onCard = S.unsaved.gliders or {}, #rows     -- q: rows still waiting to be saved
     if why == "missing" and #q > 0 then return nil, "unsaved" end
     for i = 1, #q do rows[#rows + 1] = splitLine(q[i]) end
     if why == "missing" and not acceptMissing then
@@ -308,15 +308,17 @@ local function bindIdentity(acceptMissing)
       return nil, "blank"
     end
     -- The oldest row with this id and name wins, then the oldest with this id.
-    local byBoth, byId = nil, nil
+    local byBoth, byId, saved = nil, nil, false
     for i = 1, #rows do
       local r = rows[i]
       if r[2] == S.modelId then
+        saved = saved or i <= onCard
         byId = byId or r
         if r[3] == S.name then byBoth = byBoth or r end
       end
     end
     local hit = byBoth or byId
+    if hit and not saved then return nil, "unsaved" end   -- a new one waits for its row
     if hit then
       S.gid = hit[1]
       if not byBoth then appendRow("gliders", { S.gid, S.modelId, S.name }) end   -- renamed
@@ -757,7 +759,7 @@ function core.touch() S.rev = (S.rev or 0) + 1 end
 function core.logKey() return revKey() end
 
 -- The index is built when the log is in, a slice a wakeup, and then grows by one record at a time;
--- only undo and the like walk the whole log again. It holds sums, not the
+-- an undo counts the last sets again. It holds sums, not the
 -- heights themselves: those are in S.launches.
 local function newIndex()
   return { cur = 1, nAll = {}, counts = {}, sums = {}, bests = {}, n = 0, sum = 0, best = nil,
@@ -802,6 +804,37 @@ local function index()
   for i = 1, #S.events do addToIndex(I, S.events[i]) end
   indexReady(I)
   return I
+end
+
+-- Runs `change`, which takes away or joins sets from number `from` up (an undo,
+-- a cancelled mark): only those are counted again. The whole log would be 45k
+-- instructions with a season of throws, in one event or one paint.
+local function reindexFrom(from, change)
+  local I, l, e = index(), #S.launches, #S.events
+  while l > 0 and S.launches[l].grp >= from do
+    local r = S.launches[l]
+    if valid(r) then I.n, I.sum = I.n - 1, I.sum - r.h end
+    l = l - 1
+  end
+  while e > 0 and S.events[e].grp >= from do
+    if S.events[e].type == "change" then I.nChange = I.nChange - 1 end
+    e = e - 1
+  end
+  for g = from, I.cur do I.nAll[g], I.counts[g], I.sums[g], I.bests[g], I.kind[g] = nil, nil, nil, nil, nil end
+  local m, s = I.marks, I.setups
+  while #m > 0 and m[#m] >= from do m[#m] = nil end
+  while #s > 0 and s[#s].grp >= from do s[#s] = nil end
+  change()
+  I.best, I.sess, I.hasChange = nil, 0, #m > 0
+  I.cur = math.max(1, l > 0 and S.launches[l].grp or 1, e > 0 and S.events[e].grp or 1)
+  for _, h in pairs(I.bests) do if h > (I.best or -1) then I.best = h end end
+  for i = e, 1, -1 do
+    local t = S.events[i].type
+    if t ~= "change" and t ~= "setup" then I.sess = S.events[i].grp break end
+  end
+  for i = l + 1, #S.launches do addLaunch(I, S.launches[i]) end
+  for i = e + 1, #S.events do addToIndex(I, S.events[i]) end
+  indexReady(I)
 end
 
 function core.currentGroup() return index().cur end
@@ -1285,7 +1318,8 @@ function core.change()
   if core.isArmed() then
     -- Second press while armed cancels: a change with no throws under it
     -- carries no information, so nothing is lost.
-    logOp("events", "unmark", S.events[#S.events].grp)
+    local g = S.events[#S.events].grp
+    reindexFrom(g - 1, function() logOp("events", "unmark", g) end)
     if S.sessionEvents > 0 then S.sessionEvents = S.sessionEvents - 1 end
     haptic(". .")
     core.setStatus("change cancelled")
@@ -1333,7 +1367,7 @@ function core.undo()
   local t = core.undoTarget()
   if not t then return false end
   if t.kind == "launch" then
-    logOp("launches", "del", t.rec.ts, t.rec.h)
+    reindexFrom(t.rec.grp, function() logOp("launches", "del", t.rec.ts, t.rec.h) end)
     S.sessionLaunches = S.sessionLaunches - 1
     core.setStatus("throw removed")
   else
@@ -1341,10 +1375,13 @@ function core.undo()
     -- between, what is left is a mark with no throws under it.
     local g = t.rec.grp
     local last = S.launches[#S.launches]
-    if last and last.grp >= g then logOp("launches", "merge", g) end
-    logOp("events", "unmark", g)
+    reindexFrom(g - 1, function()
+      if last and last.grp >= g then logOp("launches", "merge", g) end
+      logOp("events", "unmark", g)
+    end)
     S.sessionEvents = S.sessionEvents - 1
     deriveBaselineGrp()
+    indexReady(S.index)
     core.setStatus("change removed")
   end
   return true
@@ -1366,6 +1403,7 @@ function core.erase()
   deriveBaselineGrp()
   if system.playHaptic then pcall(system.playHaptic, 200) end
   core.setStatus("data erased")
+  core.currentGroup()               -- index it now, not in a paint
 end
 
 -- ---------------------------------------------------------------- capture
@@ -1679,6 +1717,7 @@ function core.acceptBaseline()
   end
   local e = addEvent("accept")
   S.baselineGrp = e.grp
+  indexReady(S.index)
   haptic(60)
   core.setStatus("current setup accepted as baseline")
   return true
@@ -1903,6 +1942,7 @@ function core.finishRevert()
 
   local e = addEvent("revert", { revertToGrp = S.revertTarget.grp })
   S.baselineGrp = e.grp
+  indexReady(S.index)
 
   for i = 1, #finals do
     local f = finals[i]
@@ -2323,10 +2363,8 @@ local function bootLoadStep()
     end
   end
   if not ld.done then return true end
-  -- Both files are in. Two more wakeups, because each step walks the whole
-  -- log once (core.index, ~45 instructions a throw): the power-up event
-  -- (isArmed builds the index), then the index that event changed, so no
-  -- paint has to build it.
+  -- Both files are in and indexed (~45 instructions a throw). One more wakeup
+  -- for the power-up event, one to finish.
   if not ld.powered then
     ld.powered = true
     -- A power cycle closes the open group without arming CHANGE.

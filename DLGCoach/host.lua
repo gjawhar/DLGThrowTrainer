@@ -340,6 +340,7 @@ local function shareRxSensor()
 end
 
 local waitingSaid
+local pickedAt                      -- when a mode was opened (see host.event)
 local function applyRequests(widget)
   if not (want or wantUnits) then waitingSaid = nil return end
   if inFlight() then
@@ -347,6 +348,7 @@ local function applyRequests(widget)
       waitingSaid = want
       if widget.app and widget.app.leaveForm then widget.app.leaveForm() end
       status(MODES[want] .. " opens after you land")
+      pickedAt = os.time()
     end
     return
   end
@@ -366,6 +368,7 @@ local function applyRequests(widget)
       set.mode = mode
       saveSet()
       loadMode(mode)
+      pickedAt = os.time()
     end
   end
 end
@@ -463,6 +466,12 @@ end
 function host.event(widget, category, value, x, y)
   if import and import.event then return import.event(value) end
   if stage ~= "ready" then return false end
+  -- The ENTER that opened this mode, or a second one from an impatient thumb,
+  -- must not press MARK on the page it opened (seen in the simulator, 2026-12-25).
+  if pickedAt then
+    if os.time() - pickedAt >= 2 or os.time() < pickedAt then pickedAt = nil
+    elseif category == EVT_KEY then return true end
+  end
   local app = appOf(widget)
   local w, h = lcd.getWindowSize()
   if questionShown(w, h) then return ask.event(value, x, y, category) end

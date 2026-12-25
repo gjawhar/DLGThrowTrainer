@@ -489,6 +489,42 @@ scenario("coach.csv can't be read", function()
   boot(); check(HOST.mode() == "tt" and HOST.theme() == 1, "and after a restart")
 end)
 
+scenario("the running totals are the same as a fresh count", function()
+  oldFiles(); boot("tt")
+  local c, seed, bad, steps = core("tt"), 7, nil, 0
+  local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return seed // 65536 % n end
+  local function flat(I)
+    local out = {}
+    for k, v in pairs(I) do
+      if type(v) == "table" then for g, x in pairs(v) do if x ~= 0 then out[#out + 1] = k .. "." .. g .. "=" .. tostring(type(x) == "table" and x.ts or x) end end
+      elseif k ~= "key" then out[#out + 1] = k .. "=" .. tostring(v) end
+    end
+    table.sort(out); return table.concat(out, " ")
+  end
+  for i = 1, 400 do
+    local what = rnd(8)
+    if what < 3 then c.recordLaunch(60 + rnd(140), "ft") elseif what < 5 then c.change()
+    elseif what < 7 then c.undo() else c.acceptBaseline() end
+    NOW = NOW + 1
+    c.currentGroup(); local kept = flat(c.S.index)
+    c.S.index = nil; c.currentGroup(); local fresh = flat(c.S.index)
+    if kept ~= fresh and not bad then bad = i .. " (" .. what .. ")" end
+    steps = i
+  end
+  check(not bad, steps .. " throws, marks, undos: " .. (bad and "differs at " .. bad or "never different"))
+end)
+
+scenario("a second ENTER after switching presses nothing", function()
+  oldFiles(); boot("nf"); HOST.requestSwitch("tt")
+  for _ = 1, 8 do R.wakeup(WG) end
+  check(HOST.mode() == "tt" and hostUp("stage") == "ready", "Throw Trainer is open")
+  local n = #core("tt").S.events
+  R.event(WG, EVT_KEY, KEY_ENTER_BREAK, 0)
+  check(#core("tt").S.events == n, "no mark by accident")
+  tick(3); R.event(WG, EVT_KEY, KEY_ENTER_BREAK, 0)
+  check(#core("tt").S.events == n + 1, "ENTER works again two seconds later")
+end)
+
 scenario("years of rows in coach.csv", function()
   oldFiles(); boot("tt")
   local rows = {}

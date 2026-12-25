@@ -94,8 +94,7 @@ local TORN = "#torn"
 local function logCut(commas)
   return function(line)
     local _, n = string.gsub(line, ",", "")
-    local whole = n >= commas and string.sub(line, -1) == "," or n == commas - 1 and string.sub(line, -3) == ",ok"
-    return whole and "\n" or TORN .. "\n"
+    return n >= commas and string.sub(line, -1) == "," and "\n" or TORN .. "\n"
   end
 end
 local CUT = {
