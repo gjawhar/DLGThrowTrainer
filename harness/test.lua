@@ -115,7 +115,7 @@ local lastFm = SIM.fm
 local function tick()
   if SIM.fm == 2 and lastFm ~= 2 then SIM.altPeak = 0 end
   lastFm = SIM.fm
-  core.wakeup(); drawn = {}; app.paint(800, 480)
+  core.wakeup(); app.prepare(); drawn = {}; app.paint(800, 480)
 end
 local function sawText(pat) for _, t in ipairs(drawn) do if t:find(pat, 1, true) then return true end end return false end
 local function throw(height)
@@ -603,10 +603,15 @@ do
     "a throw recorded mid-load lands after the whole log (" .. before .. " -> " .. #core.S.launches .. ")")
   core.undo(); nThrows = #core.S.launches
   app.V.screen = 4
+  local first = count(function() drawn = {}; app.paint(800, 480) end)
+  check(first < 10000, "Review Log just opened, painted before any wakeup, under 10k (" .. first .. ")")
   count(function() app.prepare() end)
   local np = count(function() drawn = {}; app.paint(800, 480) end)
   check(np < 10000, "Review Log paint reads cached rows, under 10k (" .. np .. ")")
   core.recordLaunch(130, "ft"); app.V.screen = 4
+  first = count(function() drawn = {}; app.paint(800, 480) end)
+  check(first < 10000, "a paint between the throw and the rebuild stays cheap (" .. first .. ")")
+  app.V.screen = 4
   local w = count(function() app.prepare() end)
   check(w > 1000 and #core.S.launches == nThrows + 1, "a new throw rebuilds the rows in wakeup (" .. w .. ")")
   np = count(function() drawn = {}; app.paint(800, 480) end)

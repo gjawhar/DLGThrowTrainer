@@ -19,13 +19,15 @@ python3 qa/sim/card.py "$F" "$GID" "$MID" "QA PLANE" "$PER"
 FROM=$(wc -l < "$OUT/sim.log")
 quiet reload all; quiet press RTN; quiet wait 15000
 AFTER=$(wc -l < "$OUT/sim.log")
-tap $REVIEW; quiet press RTN; quiet wait 1000; tap $CHANGES; quiet press RTN; quiet wait 1000; tap $MARK; tap $MARK
+focus; tap $REVIEW; quiet press RTN; quiet wait 1000
+focus; tap $CHANGES; quiet press RTN; quiet wait 1000
+focus; tap $MARK; tap $MARK
 tally() { sed -E 's/^[0-9]+ +//' | grep -E "QA |Max instr" | sort | uniq -c | sort -rn | head -12; }
 note "power-up:"; tail -n +"$FROM" "$OUT/sim.log" | head -n $((AFTER - FROM)) | tally >> "$OUT/summary.txt"
 note "keys:"; tail -n +"$AFTER" "$OUT/sim.log" | tally >> "$OUT/summary.txt"
 note "$(grep ',mem,' "$F/diag.csv" | tail -1 | cut -d, -f3-)"
 note "events: $(tail -3 "$F/events.csv" | tr '\n' ';')"
 [ -n "$REF" ] || ! grep -q "Max instructions" "$OUT/sim.log" || fail "Ethos cut a callback off"
-[ "$(grep -c '^#unmark\|,41,\|,42,' "$F/events.csv")" -ge 2 ] || note "the keys did not land"
+[ -n "$REF" ] || grep -q '^#unmark' "$F/events.csv" || fail "the keys did not land"
 stop_sim
 finish "limits $LABEL"

@@ -1155,9 +1155,10 @@ function screen.new(opts)
     return logRowsCache
   end
 
-  -- Called from wakeup (uncapped in practice, and never inside a paint):
-  -- builds the Review Log rows there after the log changed, so the paint
-  -- that follows only reads the cache.
+  -- Called from wakeup (uncapped in practice): builds the Review Log rows
+  -- after the log changed. The paint only ever reads the cache; one that comes
+  -- before this shows the rows as they were (Ethos 26.2.1 cut that paint off
+  -- at 440 throws when it built them itself).
   function self.prepare()
     if V.screen == LOG then buildLogRows() end
   end
@@ -1215,7 +1216,8 @@ function screen.new(opts)
     lcd.color(p.dim)
     draw.textAt(pad, pad, "REVIEW LOG - newest first", w - pad * 2)
 
-    local entries = buildLogRows()
+    local entries = logRowsCache
+    if not entries then return end              -- just opened: the next wakeup builds them
     local total = #entries
     if total == 0 then
       local status, fault = core.status()

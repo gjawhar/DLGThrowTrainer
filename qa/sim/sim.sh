@@ -9,7 +9,7 @@ cmd()  { $RUN "$@" --port $PORT; }
 quiet() { cmd "$@" > /dev/null 2>&1; }
 fail() { note "FAIL $*"; FAILS="$FAILS [$*]"; }
 start_sim() {
-  $RUN --radio "$RADIO" --release "$ETHOS" --root-directory "$ST" --serve --port $PORT --shots-dir "$OUT" > "$OUT/sim.log" 2>&1 &
+  $RUN --radio "$RADIO" --release "$ETHOS" --root-directory "$ST" --serve --port $PORT --shots-dir "$OUT" >> "$OUT/sim.log" 2>&1 &
   SIM=$!
   local up=0
   for _ in $(seq 1 90); do
@@ -20,7 +20,7 @@ start_sim() {
   [ $up = 1 ] || { note "did not start: $(tail -c 500 "$OUT/sim.log" | tr '\n' ' ')"; echo "::error title=simulator::did not start"; exit 1; }
   sleep 4
   # the language question on an empty card (OK is at 70 %, 58 % of the screen)
-  quiet touch 560 282; sleep 1; quiet touch 454 210; sleep 1
+  quiet touch 560 282; sleep 1; quiet touch 454 210; sleep 1; quiet press ENTER; sleep 1
   quiet press RTN
   quiet reload all
   quiet press ENTER; sleep 1; quiet press RTN; sleep 1
@@ -68,4 +68,7 @@ tap() {
   read -r W H < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["displays"]["main"]; print(d["width"], d["height"])' "$OUT/info.json")
   quiet touch $((W * $1 / 100)) $((H * $2 / 100)) 80; quiet wait 1500
 }
+# Ethos hands a widget taps only while it has focus: the first tap gives it that,
+# and RTN takes it away again.
+focus() { tap 50 75; }
 MARK="13 23"; REVIEW="42 23"; CHANGES="87 23"       # the key row, full screen

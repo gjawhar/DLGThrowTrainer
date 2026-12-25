@@ -446,3 +446,12 @@ file is rewritten any more (diag.csv excepted). Rules:
   Add a case there for any new file access. `qa/sim/run_files.sh` measures what
   the file calls return on real firmware (26.2.1: stat has size, write returns
   the file, failures return nil, text, code; io functions can be replaced).
+
+**No paint counts the log (2.1.5).** On the 26.2.1 simulator a paint that built
+the index (440 throws) or the Review Log rows was cut off, after a load and, in
+2.1.4, on every frame after MARK. The index is built when the load ends and
+after undo, cancel, accept and erase; a throw or mark is added to it (`addTo`).
+Paint only reads `logRowsCache`. The harness paints right after each of these.
+`.github/workflows/qa.yml` runs the harness, the file calls, the whole app on
+the X20RS and X14 simulators and the cut-off check on every push (`qa/sim/`);
+Ethos gives a widget taps only after a first tap has given it focus.
