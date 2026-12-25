@@ -414,36 +414,35 @@ Review Log rows are cached on `core.logKey()` and rebuilt in wakeup
 2.2k app instructions at 440 throws. The harness checks create, every load
 wakeup, a throw recorded mid-load and the cached Review Log paint.
 
-## A failed read is never "empty" (2.1.5, 2026-12-25)
+## The history is only ever added to (2.1.5, 2026-12-25)
 
 A code review forced the fault: `readRows` gave `{}` for a file that could not
 be opened, so undo wrote launches.csv back empty (every glider's throws gone)
-and power-up minted a new id over gliders.csv. Rules now:
+and power-up minted a new id over gliders.csv. A version that rewrote through a
+checked .tmp still lost throws when two or three calls failed in a row, so no
+file is rewritten any more (diag.csv excepted). Rules:
 
-- `openLines`/`readRows` tell "missing" from "could not read" (`fileInfo` asks
-  os.stat and io.open; a short read is caught by size; a file seen this session
-  can't go "missing"). `readRows` returns nil, reason on a failure: stop, never
-  write back.
-- **One whole copy is always on the card and the app knows which.** `prepare`
-  writes `<base>.tmp` ending in a `# end` comment line; `commit`/`settle` swap
-  it in (remove + rename, else copy). If the swap fails the .tmp IS the file
-  (`S.inTmp`) until it works. At power-up a .tmp holding `# end` beats the
-  .csv; one without it is scrap. 2.1.4 reads these files too ("#" is a comment).
-- undo, MARK cancel, erase, trim use `linesToEdit` / `saveLines` / `saveBoth`:
-  files first, memory after, `refuse()` when either fails.
-- An append that fails is queued (`S.unsaved`) and retried once a second, order
-  gliders, launches, events; a line cut short is completed on a line of its own.
-- Settings unreadable: defaults, retry; edits made meanwhile are laid over the
-  file once it reads (`S.cfgPending`).
-- Glider list or log unreadable: `S.load` stays set and retries once a second,
-  S.gid may be nil, throws wait in `S.held`. "Missing" beside other data files
-  is believed only after MISSING_TRIES, a blank file after BLANK_TRIES. Without
-  os.stat an unreadable file looks missing, so there the wait is bounded, but
-  nothing is ever rewritten from it.
-- `ensureLoaded()` returns false while the log can't be read. Check it.
+- **Never open launches, events, gliders or config.csv with "w".** Undo, cancel,
+  erase and clearing samples append `#<op>,<gid>,<a>,<b>` (see "log operations"
+  in core.lua); `OPS` applies it in memory and at every load. To 2.1.4 and older
+  these are comments: after a downgrade removed throws show again.
+- config.csv: one row per change, the last one counts. gliders.csv: the oldest
+  row with the plane's id and name wins, then the oldest with its id; a rename
+  adds a row. A new glider exists only once its row has been read back.
+- An append that fails waits in `S.unsaved` and is retried once a second, in
+  order; the size before and after says whether it landed. A line cut short gets
+  "#torn" put at its end by the next append and is passed over; a row
+  repeated right after a "#torn" line counts once.
+- `openLines`/`readRows` tell "missing" from "could not read" (os.stat, and
+  io.open's "No such file" text where this firmware gives one; a short read by
+  size). Unreadable: `S.load` stays set and retries once a second, `S.gid` may be
+  nil, throws wait in `S.held`. "Missing" beside other data files is believed
+  only after MISSING_TRIES. `ensureLoaded()` returns false meanwhile: check it.
 - **create touches no file.** The first wakeup finds the folder, the glider and
   its settings; later ones load the log.
-- A 0 ft reading no longer clears sample data (it is not a throw).
-- `harness/storage_test.lua` injects the faults (run by harness/run.py), with
-  and without os.stat: random runs, plus sweeps that fail or cut the power at
-  every single file call. Add a case there for any new file access.
+- LOG_CAP limits what is in memory (newest 5,000 throws), not the file.
+- `harness/storage_test.lua` fails, cuts short or powers off at every single file
+  call and checks that the card still starts with what it held, byte for byte.
+  Add a case there for any new file access. `qa/sim/run_files.sh` measures what
+  the file calls return on real firmware (26.2.1: stat has size, write returns
+  the file, failures return nil, text, code; io functions can be replaced).
