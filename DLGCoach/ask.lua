@@ -25,7 +25,8 @@ local function font(size)
   return math.ceil(th)
 end
 
-function ask.fits(w, h) return w >= 300 and h >= 200 end
+-- A smaller cell never asks: it opens the mode used last.
+function ask.fits(w, h) return w >= 440 and h >= 240 end
 
 function ask.paint(w, h, draw, last)
   ask.dirty = false
@@ -56,8 +57,10 @@ function ask.paint(w, h, draw, last)
   local x0 = pad * 3
   local midH = font("mid")
   local y = rowH + 10
+  local title = "What should this screen show today?"
+  if lcd.getTextSize(title) > w - x0 * 2 then font("std") end
   lcd.color(p.text)
-  text(x0, y, "What should this screen show today?", w - x0 * 2)
+  text(x0, y, title, w - x0 * 2)
   y = y + midH + 18
 
   local notes = { "Launch without picking and it opens the last one you used.",
