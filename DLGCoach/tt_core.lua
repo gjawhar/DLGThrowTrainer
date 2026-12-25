@@ -138,24 +138,10 @@ local S = {
   -- Setup Change Detected mockup showing both cards simultaneously.
   pendingByFM = {},
   pendingRud  = nil,  -- rud delta, watched only while fm == FM_LAUNCH
-  -- Edge-triggered, not level: true for exactly one paint after
-  -- hasPendingSetup() flips false->true, then consumed (see
-  -- core.consumeSetupJustDetected). screen.lua uses this to auto-switch to
-  -- the Setup Change Detected screen ONCE per newly-detected change, not on
-  -- every paint while a change sits pending -- otherwise a pilot who
-  -- deliberately backs out to LOG or CFG while a change is still
-  -- unconfirmed would get yanked back to it on the very next frame.
-  setupJustDetected = false,
-  -- Edge, same pattern: true for one paint after core.recordLaunch logs a
+  -- Edge, not level: true for one paint after core.recordLaunch logs a
   -- throw, consumed by screen.lua to drop back to Main from wherever it
   -- was (see core.consumeLaunchRecorded).
   launchJustRecorded = false,
-  -- Set only while the Reverting-to-Mark screen is live: { grp, ts, axes =
-  -- { {fm, axis, label, current, target}, ... }, rud = {label,current,target}
-  -- or nil }. Targets are snapshotted ONCE by core.beginRevert and never
-  -- recomputed from a moving "current" afterward -- see its own comment.
-  -- nil the rest of the time.
-  revertTarget = nil,
 }
 
 core.S = S
@@ -625,7 +611,7 @@ local function eventFromRow(r)
     -- independently (see core.confirmPendingSetup), so one mark event
     -- can carry deltas for both modes plus rud all at once. Column 10,
     -- "revertToGrp", is "type"=="revert" rows only -- which mark's own
-    -- group this row reverted back to (see core.finishRevert).
+    -- group this row reverted back to (written by Throw Trainer only).
     launchCamber = tonumber(r[5]),
     launchElev   = tonumber(r[6]),
     rud          = tonumber(r[7]),
@@ -768,7 +754,7 @@ function core.logKey() return revKey() end
 -- heights themselves: those are in S.launches.
 local function newIndex()
   return { cur = 1, nAll = {}, counts = {}, sums = {}, bests = {}, n = 0, sum = 0, best = nil,
-           hasChange = false, nChange = 0, marks = {}, setups = {}, kind = {}, sess = 0 }
+           hasChange = false, nChange = 0, marks = {}, kind = {} }
 end
 
 local function addLaunch(I, r)
@@ -791,9 +777,7 @@ local function addToIndex(I, e)
   if g > I.cur then I.cur = g end
   I.kind[g] = t
   if isMark(e) then I.hasChange = true; I.marks[#I.marks + 1] = g end
-  if t == "change" then I.nChange = I.nChange + 1
-  elseif t == "setup" then I.setups[#I.setups + 1] = e
-  elseif g > I.sess then I.sess = g end             -- power, accept or revert
+  if t == "change" then I.nChange = I.nChange + 1 end
 end
 
 indexReady = function(I)
@@ -852,17 +836,12 @@ local function reindexFrom(from, change)
   for g = from, I.cur do                   -- a set joined to the one before is added to it below
     I.nAll[g], I.counts[g], I.sums[g], I.bests[g], I.kind[g] = nil, nil, nil, nil, nil
   end
-  local m, s = I.marks, I.setups
+  local m = I.marks
   while #m > 0 and m[#m] >= from do m[#m] = nil end
-  while #s > 0 and s[#s].grp >= from do s[#s] = nil end
   change()
-  I.best, I.sess, I.hasChange = nil, 0, #m > 0
+  I.best, I.hasChange = nil, #m > 0
   I.cur = math.max(1, l > 0 and S.launches[l].grp or 1, e > 0 and S.events[e].grp or 1)
   for _, h in pairs(I.bests) do if h > (I.best or -1) then I.best = h end end
-  for i = e, 1, -1 do
-    local t = S.events[i].type
-    if t ~= "change" and t ~= "setup" then I.sess = S.events[i].grp break end
-  end
   for i = l + 1, #S.launches do addLaunch(I, S.launches[i]) end
   for i = e + 1, #S.events do addToIndex(I, S.events[i]) end
   indexReady(I)
@@ -1312,13 +1291,11 @@ function core.seedDemo(n, minHeight, maxHeight)
   return true
 end
 
--- extra (optional) carries either a "setup" mark's trim/VAR deltas --
+-- extra (optional) carries a "setup" mark's trim/VAR deltas --
 -- {launchCamber=, launchElev=, rud=, zoomCamber=, zoomElev=}, any of which
 -- may be nil (that axis untouched); five separate fields, not three, since
 -- Launch and Zoom camber/elev are tracked independently (see
--- core.confirmPendingSetup) -- or a "revert" row's {revertToGrp=}, which
--- mark's own group this reverted back to (see core.finishRevert). Every
--- other kind ("change", "power") passes no extra, so those rows' trailing
+-- core.confirmPendingSetup). Every other kind ("change", "power") passes no extra, so those rows' trailing
 -- columns just come out blank, same as every pre-2.0 row already on disk.
 -- Returns nil, with nothing added, when the log can't be read right now.
 local function addEvent(kind, extra)
@@ -1333,7 +1310,6 @@ local function addEvent(kind, extra)
     e.rud          = extra.rud
     e.zoomCamber   = extra.zoomCamber
     e.zoomElev     = extra.zoomElev
-    e.revertToGrp  = extra.revertToGrp
   end
   local I = index()
   S.events[#S.events + 1] = e
@@ -1345,8 +1321,7 @@ local function addEvent(kind, extra)
     (extra and extra.launchElev)   and tostring(extra.launchElev)   or "",
     (extra and extra.rud)          and tostring(extra.rud)          or "",
     (extra and extra.zoomCamber)   and tostring(extra.zoomCamber)   or "",
-    (extra and extra.zoomElev)     and tostring(extra.zoomElev)     or "",
-    (extra and extra.revertToGrp)  and tostring(extra.revertToGrp)  or "" })
+    (extra and extra.zoomElev)     and tostring(extra.zoomElev)     or "", "" })     -- the last column was Throw Trainer's revert
   return e
 end
 
@@ -1385,7 +1360,7 @@ function core.undoTarget()
   local lastE = S.events[#S.events]
   local haveL = S.sessionLaunches > 0 and lastL
   local haveE = S.sessionEvents > 0 and lastE
-    and (lastE.type == "change" or lastE.type == "setup" or lastE.type == "accept")
+    and (lastE.type == "change" or lastE.type == "setup")
 
   if haveL and haveE then
     -- Ordered by append sequence, not timestamp: os.time() has one-second
@@ -1550,8 +1525,8 @@ end
 -- a mark made two power-cycles ago is still exactly one mark ago for
 -- that purpose. So this function only ever touches the trim/VAR values;
 -- S.baselineGrp is derived from the log (see deriveBaselineGrp) and only
--- moves forward when an "accept" (core.acceptBaseline) or a completed
--- revert (core.finishRevert) logs its event. Getting this right matters:
+-- moves forward at a row Throw Trainer logged for an accepted baseline or a
+-- finished revert. Getting this right matters:
 -- the first version of
 -- this function bumped baselineGrp here too, which meant a single reboot
 -- made a real, still-relevant mark stop counting -- exactly the "shows
@@ -1589,49 +1564,7 @@ function core.hasPendingSetup()
   return S.pendingByFM[FM_LAUNCH] ~= nil or S.pendingByFM[FM_ZOOM] ~= nil or S.pendingRud ~= nil
 end
 
--- Confirmed drift THIS SESSION: every "setup" mark's deltas since the
--- last power-on, summed per axis, plus how many such marks there were.
--- This is what the CHANGES screen shows under/behind any pending delta.
--- Pilot's call, 2026-09-10, after two rounds: pending-only read "+0
--- everywhere" right after a confirmed change, and "since the COMPARE
--- baseline" (the first replacement) surprised them by still showing
--- yesterday's drift after a reload -- the power-on baseline is the
--- reference the pilot actually thinks in, and it's the same reference
--- the pending (blue) part already uses. Session boundary = the latest
--- "power" event (core.init logs one whenever there's history); with no
--- power event on record every mark is this session's. Pending,
--- unconfirmed deltas are deliberately NOT included -- callers stack
--- those on top so the two stay visually distinct. The COMPARE baseline
--- (S.baselineGrp, ACCEPT/revert) is a separate question and untouched.
-function core.driftThisSession()
-  -- Since the latest power-on, accept OR revert -- after either of the
-  -- last two the setup is the baseline again (see core.sessionBaselineGrp).
-  local since = core.sessionBaselineGrp()
-  local d = { launchCamber = 0, launchElev = 0, rud = 0, zoomCamber = 0, zoomElev = 0 }
-  local n = 0
-  local setups = index().setups
-  for i = 1, #setups do
-    local e = setups[i]
-    if e.grp > since then
-      n = n + 1
-      for k in pairs(d) do
-        if e[k] then d[k] = d[k] + e[k] end
-      end
-    end
-  end
-  return d, n
-end
-
--- Reads and clears the "a change just became pending" edge in one step, so
--- two callers can never both see it true. screen.lua calls this from its
--- own paint(); nothing else should touch S.setupJustDetected directly.
-function core.consumeSetupJustDetected()
-  local v = S.setupJustDetected
-  S.setupJustDetected = false
-  return v
-end
-
--- Same read-and-clear shape for "a throw was just recorded" -- screen.lua
+-- Reads and clears "a throw was just recorded" -- screen.lua
 -- uses it to return to Main after any throw (pilot's call 2026-09-10).
 function core.consumeLaunchRecorded()
   local v = S.launchJustRecorded
@@ -1655,8 +1588,6 @@ function core.pollSetupChange()
   local fm = core.currentFlightMode()
   if fm ~= FM_LAUNCH and fm ~= FM_ZOOM then return end
 
-  local hadPending = core.hasPendingSetup()
-
   local camber = srcValue(S.camberSrc)
   local elev   = srcValue(S.elevSrc)
 
@@ -1675,9 +1606,6 @@ function core.pollSetupChange()
     S.pendingRud = dRud
   end
 
-  if core.hasPendingSetup() and not hadPending then
-    S.setupJustDetected = true
-  end
 end
 
 -- Called from core.recordLaunch, right before that throw is grouped --
@@ -1735,276 +1663,9 @@ function core.confirmPendingSetup()
   haptic(60)
 end
 
--- "Accept current setup as baseline" (2026-09-10, the last item from the
--- original 2.0 spec): nothing about the trims/VAR changes -- this only
--- moves the COMPARE baseline forward to right now, so the marks made so
--- far stop counting as "changes still under evaluation" and the next
--- mark compares against THIS setup's flying, not the original one.
--- Logged as its own "accept" event: that's what persists it (see
--- deriveBaselineGrp), gives it a Review Log row, and opens a fresh set
--- boundary like every other mark so post-accept throws read as their own
--- set. Refuses while a setup change is still pending unconfirmed -- that
--- would quietly bless a change no throw has tested yet, exactly what the
--- throw-confirms rule exists to prevent -- and while a manual MARK is
--- armed with no throws under it, which would just orphan an empty set.
--- Returns true on success; the caller shows the status either way.
-function core.acceptBaseline()
-  if not ensureLoaded() then return notNow() end
-  if core.hasPendingSetup() then
-    core.setStatus("throw to confirm the pending change first")
-    return false
-  end
-  if core.isArmed() then
-    core.setStatus("cancel or fly the pending MARK first")
-    return false
-  end
-  local e = addEvent("accept")
-  S.baselineGrp = e.grp
-  indexReady(S.index)
-  haptic(60)
-  core.setStatus("current setup accepted as baseline")
-  return true
-end
-
--- ---------------------------------------------------------------- revert (2.0)
-
--- The "last known" value for a per-flight-mode trim axis, whether or not
--- that mode is the one currently active -- a trim's :value() only ever
--- reflects whichever mode is live right now (TrimProbe-confirmed scoping,
--- see project memory), so the OTHER mode's card on the Reverting screen has
--- to fall back to whatever was last captured for it (baseline + any still-
--- pending delta) rather than a fresh read. Equals a genuinely live read
--- whenever fm IS the active mode, since core.pollSetupChange keeps that
--- mode's baseline/pending current on every wakeup regardless of which
--- screen is showing.
-function core.currentAxisValue(fm, axis)
-  local base = (axis == "camber") and S.baseCamberByFM[fm] or S.baseElevByFM[fm]
-  if base == nil then return nil end
-  local pending = S.pendingByFM[fm]
-  local pendingDelta = pending and pending[axis]
-  return base + (pendingDelta or 0)
-end
-
--- Rudder offset is the one axis this app can actually edit directly --
--- confirmed read-write via CurveVarProbe, unlike the two trims (read-only
--- from Lua, see the Write path section above). Exposed for the Setup
--- Change Detected screen's own rotary handling (2026-09-09, pilot's own
--- request: a manual CHANGES key plus in-app editing, rather than needing
--- the radio's separate VARs config page). This is a genuine live edit,
--- not a revert -- core.pollSetupChange picks up the resulting difference
--- from baseline on its own next poll exactly like an external edit would,
--- and it still needs a throw to confirm it into an official mark, same as
--- always. No baseline touched here -- letting the ordinary detection path
--- see the change is the whole point, not bypassing it.
-function core.nudgeRud(delta)
-  if not S.rudSrc then return end
-  local cur = srcValue(S.rudSrc)
-  if type(cur) ~= "number" then return end
-  pcall(function() S.rudSrc:value(cur + delta) end)
-end
-
--- What reverting to `mark` (a "setup" event) would mean for each axis, right
--- now: core.lua only ever stores each mark's own DELTA, never an absolute
--- snapshot, so the target has to be reconstructed as "current known value,
--- minus every later mark's delta for that same axis" -- which only needs
--- data already on hand (no historical baseline lookup), because a trim/VAR's
--- real value persists across power cycles even though S.baseCamberByFM
--- itself gets re-captured fresh every boot (see core.captureSetupBaseline).
--- Deliberately checks ALL FOUR camber/elev slots, not just the ones `mark`
--- itself touched -- if a LATER mark also changed an axis this one never
--- did, reverting to this point in history has to undo that later change
--- too, not just replay this mark's own recorded fields. An axis with no
--- net change since `mark` (sumAfter == 0) is omitted -- nothing to revert.
-local function revertTargetsSince(sinceGrp, includePending)
-  local specs = {
-    { field = "launchCamber", fm = FM_LAUNCH, axis = "camber", label = "Camber" },
-    { field = "launchElev",   fm = FM_LAUNCH, axis = "elev",   label = "Elevator" },
-    { field = "zoomCamber",   fm = FM_ZOOM,   axis = "camber", label = "Camber" },
-    { field = "zoomElev",     fm = FM_ZOOM,   axis = "elev",   label = "Elevator" },
-  }
-  local function differs(a, b) return math.floor(a + 0.5) ~= math.floor(b + 0.5) end
-  local out = {}
-  local setups = index().setups
-  for i = 1, #specs do
-    local s = specs[i]
-    local sumAfter = 0
-    for j = 1, #setups do
-      local e = setups[j]
-      if e.grp > sinceGrp and e[s.field] then
-        sumAfter = sumAfter + e[s.field]
-      end
-    end
-    local current = core.currentAxisValue(s.fm, s.axis)
-    if current ~= nil then
-      local pend = S.pendingByFM[s.fm]
-      local pd = (includePending and pend and pend[s.axis]) or 0
-      local target = current - sumAfter - pd
-      if differs(target, current) then
-        out[#out + 1] = { fm = s.fm, axis = s.axis, label = s.label,
-                           current = current, target = target }
-      end
-    end
-  end
-
-  -- Rudder offset has no per-FM split (a Variable, readable any time) and
-  -- is writable, so its target isn't gated on a flight mode being visited.
-  local rudSumAfter = 0
-  for j = 1, #setups do
-    local e = setups[j]
-    if e.grp > sinceGrp and e.rud then
-      rudSumAfter = rudSumAfter + e.rud
-    end
-  end
-  local current = srcValue(S.rudSrc)
-  if current ~= nil then
-    local pd = (includePending and S.pendingRud) or 0
-    local target = current - rudSumAfter - pd
-    if differs(target, current) then
-      out[#out + 1] = { fm = FM_LAUNCH, axis = "rud", label = "Rudder offset",
-                         current = current, target = target }
-    end
-  end
-  return out
-end
-
--- Revert to a specific confirmed mark: undo every LATER confirmed mark.
--- A still-pending delta is left alone -- it hasn't been confirmed into
--- anything yet, and the next throw will handle it either way.
-function core.revertTargetsFor(mark)
-  return revertTargetsSince(mark.grp, false)
-end
-
--- The group the CHANGES screen measures "since baseline" from: the latest
--- power-on, accept or revert event (0 if none). Power-on because the
--- pilot thinks in "what did I change today"; accept/revert because after
--- either the setup IS the baseline again, whatever happened earlier in
--- the session. Both core.driftThisSession and revertTargetsToBaseline
--- key off this so the pills and REVERT can never disagree.
-function core.sessionBaselineGrp()
-  return index().sess
-end
-
--- Revert to baseline (the CHANGES screen's REVERT key, pilot's request
--- 2026-09-10): undo everything since sessionBaselineGrp -- confirmed marks
--- AND any still-pending delta, since the pilot's intent is "put it all
--- back", not "put back only what a throw has blessed".
-function core.revertTargetsToBaseline()
-  return revertTargetsSince(core.sessionBaselineGrp(), true)
-end
-
--- Snapshots revertTargetsFor(mark) ONCE into S.revertTarget -- the fixed
--- reference the Reverting screen compares against -- and, for rudder
--- offset specifically, writes the target immediately (confirmed
--- read-write via CurveVarProbe; trims are not, see project memory), since
--- that's the one axis this app can actually finish on the pilot's behalf.
--- Re-baselines rud right away too, so core.pollSetupChange doesn't see its
--- own write as a brand-new pending change on the very next wakeup.
--- Idempotent -- calling this again (e.g. re-entering Revert Confirm for
--- the same mark after backing out) just recomputes and overwrites.
-function core.beginRevert(mark)
-  if not ensureLoaded() then return notNow() end
-  local targets = mark.toBaseline and core.revertTargetsToBaseline() or core.revertTargetsFor(mark)
-  local axes, rud = {}, nil
-  for i = 1, #targets do
-    local t = targets[i]
-    if t.axis == "rud" then rud = t else axes[#axes + 1] = t end
-  end
-  S.revertTarget = { grp = mark.grp, ts = mark.ts, axes = axes, rud = rud,
-                     toBaseline = mark.toBaseline or false }
-  if rud then
-    local ok = pcall(function() S.rudSrc:value(rud.target) end)
-    if ok then S.baseRud = rud.target end
-  end
-  return true
-end
-
--- Live per-axis current-vs-target, read fresh every call (unlike the fixed
--- targets themselves) so the Reverting screen can show real-time progress
--- as the pilot's own trim taps close the gap. Matching is compared as
--- whole numbers -- every value this feature deals with is already a
--- whole-number trim/VAR reading (see the mockup's own "+2"/"+4"-style
--- figures), so this avoids a false non-match from float noise.
-function core.revertProgress()
-  if not S.revertTarget then return nil end
-  local function roundEq(a, b)
-    return a ~= nil and b ~= nil and math.floor(a + 0.5) == math.floor(b + 0.5)
-  end
-  local out = { axes = {} }
-  for i = 1, #S.revertTarget.axes do
-    local a = S.revertTarget.axes[i]
-    local current = core.currentAxisValue(a.fm, a.axis)
-    out.axes[#out.axes + 1] = { fm = a.fm, axis = a.axis, label = a.label,
-      current = current, target = a.target, matched = roundEq(current, a.target) }
-  end
-  if S.revertTarget.rud then
-    local r = S.revertTarget.rud
-    local current = srcValue(S.rudSrc)
-    out.rud = { label = r.label, current = current, target = r.target,
-                matched = roundEq(current, r.target) }
-  end
-  return out
-end
-
--- True once every trim axis in the current revert reads its target --
--- screen.lua polls this to decide when to auto-close back to Main. Rud
--- isn't checked here: it was already written (and re-baselined) the
--- instant core.beginRevert ran, so it can only ever fail to match if the
--- write itself silently failed, in which case there is nothing further
--- for the pilot to physically do about it anyway.
-function core.revertAllMatched()
-  local p = core.revertProgress()
-  if not p then return false end
-  for i = 1, #p.axes do
-    if not p.axes[i].matched then return false end
-  end
-  return true
-end
-
--- Called once core.revertAllMatched() goes true. Logs a "revert" mark (a
--- real group boundary, same as any other mark -- pilot's own call,
--- 2026-09-09: post-revert throws should read as their own set, not get
--- lumped in with the throws taken under the since-corrected settings) and
--- moves S.baselineGrp forward to it, so COMPARE's "how many marks back"
--- label counts fresh from here (the dialog's own "this starts a new
--- baseline from here"). Also re-baselines every axis THIS revert actually
--- touched to its final (now-matching) value and clears any leftover
--- pending delta for just those flight modes -- otherwise the very next
--- throw would immediately re-confirm the same physical change a second
--- time as a brand-new "setup" mark. Deliberately scoped to only the FMs
--- this revert touched, not both unconditionally: an unrelated pending
--- change already sitting in the OTHER mode (nothing to do with this
--- revert) must survive, not get silently discarded here.
-function core.finishRevert()
-  if not S.revertTarget or not ensureLoaded() then return end
-  local finals, touchedFMs = {}, {}
-  for i = 1, #S.revertTarget.axes do
-    local a = S.revertTarget.axes[i]
-    finals[#finals + 1] = { fm = a.fm, axis = a.axis, value = core.currentAxisValue(a.fm, a.axis) }
-    touchedFMs[a.fm] = true
-  end
-
-  local e = addEvent("revert", { revertToGrp = S.revertTarget.grp })
-  S.baselineGrp = e.grp
-  indexReady(S.index)
-
-  for i = 1, #finals do
-    local f = finals[i]
-    if f.value ~= nil then
-      if f.axis == "camber" then S.baseCamberByFM[f.fm] = f.value
-      else S.baseElevByFM[f.fm] = f.value end
-    end
-  end
-  for fm in pairs(touchedFMs) do S.pendingByFM[fm] = nil end
-
-  S.revertTarget = nil
-  -- Discard any edge the revert's own trim-matching adjustments raised --
-  -- see core.consumeSetupJustDetected's own comment; without this, backing
-  -- out to Main right after a completed revert could immediately bounce
-  -- straight into Setup Change Detected for what's actually already-
-  -- resolved, stale state from mid-revert, not a genuine new change.
-  core.consumeSetupJustDetected()
-  haptic(60)
-end
+-- Throw Trainer's "accept as baseline" and "revert" are not part of DLG Coach
+-- (Gihad, 2026-12-25). Rows of theirs in an old log still count as a baseline
+-- (deriveBaselineGrp) and still show in Review Log.
 
 -- Launch height is the sensor's running peak (the template resets it on
 -- the launch button via SF11 "Reset Telemetry: Altitude", so the value

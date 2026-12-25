@@ -23,6 +23,8 @@ fresh("nf"); FS.fault = function(p, m) if p:find("nf_flights") and m == "r" then
 powerOn(); tick(40); shot("Nice Flight! can't read its flights")
 fresh("tt"); FS.fault = function(p, m) if p:find("tt_launches") and m == "r" then return "open" end end
 powerOn(); tick(40); shot("Throw Trainer can't read its throws")
+fresh("tt"); powerOn(); settle(); launch(118); land(); SIM.rud = 4; SIM.fm = 2; SIM.mom = 100; tick(8); shot("A setup change is sensed")
+SIM.mom = -100; launch(131); land(); tick(8); shot("The next throw marks it, earlier bars go grey")
 FS.files, FS.fault, SIM = {}, nil, freshSim()
 season(60, "old"); FS.fault = function(p, m) if p:find("ThrowTrn/Files/launches") and m ~= "stat" then return "open" end end
 powerOn(); tick(40); shot("First start: old throws can't be copied yet")

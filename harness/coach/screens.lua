@@ -5,14 +5,17 @@ local WHICH, MODE, N = ...
 local coach = WHICH == "coach"
 KEEP = false
 local OPS
+local NOWAT = {}
 local function say(v) return type(v) == "table" and "#" .. table.concat(v, ",") or type(v) == "number" and string.format("%.1f", v) or tostring(v) end
 for _, k in ipairs({ "drawText", "drawFilledRectangle", "drawRectangle", "drawLine", "color", "font", "pen" }) do
   local real = lcd[k]
   lcd[k] = function(...)
-    if OPS then
+    do
       local t = { ... }
       for i = 1, #t do t[i] = say(t[i]) end
-      OPS[#OPS + 1] = k .. " " .. table.concat(t, " ")
+      local op = table.concat(t, " ")
+      if k == "color" or k == "font" or k == "pen" then NOWAT[k] = op          -- carried on what is drawn with it
+      elseif OPS then OPS[#OPS + 1] = k .. " " .. op .. "  [" .. (NOWAT.color or "") .. " " .. (NOWAT.font or "") .. " " .. (NOWAT.pen or "") .. "]" end
     end
     return real(...)
   end
@@ -44,8 +47,7 @@ for theme = 1, 2 do
   for _, sz in ipairs({ { 800, 480 }, { 784, 294 }, { 640, 360 }, { 480, 320 }, { 480, 272 }, { 390, 294 }, { 240, 136 } }) do
     W, H = sz[1], sz[2]
     local at = (theme == 1 and "day " or "night ") .. W .. "x" .. H .. " "
-    for _, s in ipairs(MODE == "tt" and { 1, 2, 3, 4, 5, 6 } or { "auto", "history", "histrecap", "badges", "stats" }) do
-      if MODE == "tt" and (s == 3 or s == 6) then C.S.revertTarget = nil; V.revertMark = { toBaseline = true } end
+    for _, s in ipairs(MODE == "tt" and { 1, 4 } or { "auto", "history", "histrecap", "badges", "stats" }) do
       if s == "histrecap" then V.histFlight = C.history()[1] end
       V.screen = s
       shot(at .. s)

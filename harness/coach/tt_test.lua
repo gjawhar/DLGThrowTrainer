@@ -114,7 +114,7 @@ local config = { build = function() end }
 local screen = assert(loadfile("tt_screen.lua"))(core, draw, config)
 print("require chain loaded")
 
-local app = screen.new({ keys = { "CHANGE", "LOG", "SETUP", "CONFIG" }, dialogs = false, needsFocus = true })
+local app = screen.new({ keys = { "CHANGE", "LOG", false, "CONFIG" }, dialogs = false, needsFocus = true })
 
 -- Entering Launch mimics the template's SF11 (MOM_LAUNCH -> Reset
 -- Telemetry: Altitude): the sensor's running max drops to 0, so a Launch
@@ -159,7 +159,7 @@ check(core.S.ready, "core.init ready")
 tick()
 check(app.V.screen == 1, "starts on MAIN")
 check(sawText("FS1") and sawText("FS4"), "key row carries FS1..FS4 tags")
-check(sawText("CHANGES"), "4th key labelled CHANGES")
+check(sawText("CFG") and not sawText("CHANGES"), "CFG is the 4th key, the 3rd is empty")
 check(sawText("RX 7.90V"), "receiver voltage shown top-right on Main")
 SIM.rxAge = 9000; tick()
 check(sawText("RX --") and not sawText("RX 7.90V"), "stale RxBatt shows RX -- not a frozen value")
@@ -286,31 +286,23 @@ SIM.call = 100; tick(); SIM.call = -100; tick()
 check(#core.S.launches == n0 and lastDiag()[3] == "ignored", "ALT_CALL within 10 s of boot is ignored + logged (" .. tostring(lastDiag()[4]) .. ")")
 core.S.bootAt = 0
 
-print("\n-- rud change in Launch -> Setup Change Detected")
+print("\n-- a setup change is sensed, said on Main and marked by the next throw")
 SIM.fm = 2; tick()
-SIM.rud = 22; tick()
+SIM.rud = 22; tOff = tOff + 4; tick()
 check(core.hasPendingSetup(), "rud +22 pending")
-check(app.V.screen == 2, "auto-switched to SETUP (screen=" .. app.V.screen .. ")")
-check(sawText("SETUP CHANGE DETECTED"), "header says detected")
-check(sawText("RUDDER OFFSET +22"), "pill shows RUDDER OFFSET +22")
-
-print("\n-- ACCEPT (FS2) refused while pending")
-app.pressKey(2); tick()
-check(#core.S.events == 0 or core.S.events[#core.S.events].type ~= "accept", "no accept logged while pending")
-check(sawText("throw to confirm the pending change first"), "refusal status shown on SETUP screen")
-
-print("\n-- RTN leaves SETUP and stays on MAIN")
-app.event(KEY_RTN_FIRST); tick(); tick()
-check(app.V.screen == 1, "back on MAIN after RTN (screen=" .. app.V.screen .. ")")
-
-print("\n-- confirming throw logs a setup mark and auto-closes")
+check(app.V.screen == 1 and sawText("Setup change sensed - your next throw marks it"), "Main stays up and says so")
 app.pressKey(3); tick()
-check(app.V.screen == 2, "CHANGES key opens SETUP manually")
+check(app.V.screen == 1 and not sawText("CHANGES") and not sawText("FS3"), "FS3 is empty and does nothing")
 throw(80)
-check(app.V.screen == 1, "back on MAIN after confirming throw")
 local last = core.S.events[#core.S.events]
 check(last and last.type == "setup" and last.rud == 22, "setup mark logged with rud=22")
-check(not core.hasPendingSetup(), "nothing pending after confirm")
+check(not core.hasPendingSetup() and not sawText("Setup change sensed"), "nothing pending after the throw")
+check(SIM.rud == 22, "the rudder offset itself is never touched")
+do
+  local bars, grey = core.strip(12), 0
+  for _, b in ipairs(bars) do if b.grp ~= core.currentGroup() then grey = grey + 1 end end
+  check(grey > 0 and #core.stripBoundaries(bars) > 0, "the throws before it are in an earlier set (" .. grey .. " grey bars)")
+end
 throw(82); throw(84)
 
 print("\n-- COMPARE: one mark -> Previous set, figure = previous set")
@@ -321,7 +313,7 @@ tick(); check(sawText("Previous set"), "label Previous set")
 
 print("\n-- second mark (camber in Zoom) -> Original baseline reaches back")
 SIM.fm = 3; tick(); SIM.camber[3] = 5; tick()
-check(app.V.screen == 2, "auto-switched again")
+check(app.V.screen == 1, "still Main")
 throw(90); throw(92)
 st = core.stats(12)
 check(st.marksSinceBaseline == 2, "2 marks since baseline")
@@ -329,137 +321,53 @@ check(math.abs(st.baselineAvg - 65) < 0.01, "baselineAvg is original set avg 65 
 check(math.abs(st.cmpBeforeAvg - 82) < 0.01, "previous set avg 82 (got " .. tostring(st.cmpBeforeAvg) .. ")")
 tick(); check(sawText("Original baseline"), "label Original baseline")
 
-print("\n-- manual CHANGES visit with nothing pending stays open, shows drift")
-app.pressKey(3); tick(); tick(); tick()
-check(app.V.screen == 2, "SETUP stays open with nothing pending")
-check(sawText("CURRENT SETUP"), "header says CURRENT SETUP")
-check(sawText("RUDDER OFFSET +22"), "confirmed rud drift still shown")
-check(sawText("REFLEX +5"), "confirmed zoom camber drift shown as REFLEX +5")
-check(sawText("2 changes since baseline"), "footer counts marks since baseline")
-local d = core.driftThisSession()
-check(d.rud == 22 and d.zoomCamber == 5 and d.launchCamber == 0, "driftThisSession sums confirmed marks")
-
-print("\n-- CHANGES key row: FS tags, blue confirmed pills")
-check(sawText("FS1") and sawText("REVERT") and sawText("RUD OFFSET"), "CHANGES has its own FS key row")
-
-print("\n-- REVERT (FS3) undoes everything since baseline")
-local tb = core.revertTargetsToBaseline()
-check(#tb == 2, "two axes to revert (got " .. #tb .. ")")
-app.pressKey(3); tick()
-check(app.V.screen == 3 and sawText("Revert to baseline?"), "Revert Confirm for baseline")
-app.event(KEY_ROTARY_RIGHT, 1); app.event(KEY_ENTER_BREAK); tick()
-check(SIM.rud == 0, "rudder offset written back to 0 (" .. tostring(SIM.rud) .. ")")
-check(app.V.screen == 6, "Reverting screen for the trim (screen=" .. app.V.screen .. ")")
-SIM.fm = 3; SIM.camber[3] = 0; tick(); tick()
-check(app.V.screen == 6 and app.V.revertDone, "stays on Reverting in the done state (screen=" .. app.V.screen .. ")")
-check(sawText("REVERT COMPLETE"), "done header shown")
-app.event(KEY_RTN_FIRST); tick()
-check(app.V.screen == 1, "RTN returns to MAIN from the done state")
-last = core.S.events[#core.S.events]
-check(last and last.type == "revert", "revert logged")
-d = core.driftThisSession()
-check(d.rud == 0 and d.zoomCamber == 0, "drift reads zero after revert")
-SIM.fm = 0; app.pressKey(3); tick()
-check(app.V.screen == 2 and sawText("No changes since baseline"), "CHANGES shows nothing changed")
-
-print("\n-- rudder edit is a deliberate step (FS4)")
-local rudBefore = SIM.rud
-app.event(KEY_ROTARY_RIGHT, 1); tick()
-check(SIM.rud == rudBefore, "wheel alone does not touch rudder offset")
-check(app.V.setupFocus == 2 and not app.V.rudEdit, "wheel moved key focus 1 -> 2")
-app.event(KEY_ROTARY_RIGHT, 1); app.event(KEY_ROTARY_RIGHT, 1); tick()
-check(app.V.setupFocus == 4, "focus on RUD OFFSET")
-app.event(KEY_ENTER_BREAK); tick()
-check(app.V.rudEdit and sawText("EDITING"), "ENTER on RUD OFFSET enters edit mode")
-app.event(KEY_ROTARY_RIGHT, 1); tick()
-check(SIM.rud == rudBefore + 1, "wheel nudges rudder offset while editing")
-app.event(KEY_ROTARY_LEFT, 1); tick()
-check(SIM.rud == rudBefore, "nudged back")
-app.event(KEY_RTN_FIRST); tick()
-check(not app.V.rudEdit and app.V.screen == 2, "RTN leaves edit mode but stays on the screen")
-app.event(KEY_ROTARY_LEFT, 1); app.event(KEY_ROTARY_LEFT, 1); tick()
-check(app.V.setupFocus == 2, "wheel moves focus back to ACCEPT")
-
-print("\n-- ACCEPT two-step")
-app.event(KEY_ENTER_BREAK); tick()
-check(app.V.acceptArmed, "first ENTER arms")
-check(sawText("SURE?"), "button reads SURE?")
-app.event(KEY_ENTER_BREAK); tick()
-last = core.S.events[#core.S.events]
-check(last and last.type == "accept", "accept event logged")
-check(core.S.baselineGrp == last.grp, "baselineGrp moved to accept grp")
-check(app.V.screen == 1, "back on MAIN after accept")
-st = core.stats(12)
-check(st.marksSinceBaseline == 0, "0 marks since baseline after accept")
-
-print("\n-- Review Log renders accept row")
-app.pressKey(2); tick()
+print("\n-- rows Throw Trainer wrote for an accepted baseline and a revert still count and show")
+do
+  local g, ts = core.currentGroup(), os.time()
+  local f = io.open("Files/tt_events.csv", "a")
+  f:write(string.format("%d,%s,accept,%d,,,,,,\n%d,%s,revert,%d,,,,,,%d\n", ts, core.S.gid, g + 1, ts + 1, core.S.gid, g + 2, g))
+  f:close()
+  core.S.ready = false; core.init(); while core.loading() do core.wakeup() end
+  core.S.bootAt = 0
+  check(core.S.baselineGrp == g + 2, "the baseline moved (" .. tostring(core.S.baselineGrp) .. ")")
+  check(core.stats(12).marksSinceBaseline == 0, "0 marks since then")
+end
+app.pressKey(2); tick(); tick()
 check(app.V.screen == 4, "on LOG")
-check(sawText("BASELINE ACCEPTED"), "accept row rendered")
+check(sawText("BASELINE ACCEPTED") and sawText("REVERTED"), "both rows rendered")
 check(sawText("MARK"), "mark rows rendered")
-check(sawText("current set") and sawText("previous set"), "throw rows say current/previous set")
 
-print("\n-- any throw returns to Main, from any screen")
+print("\n-- an older entry can't be changed from Review Log")
+do
+  local n = #core.S.events
+  for i = 1, 12 do app.V.logSel = i; tick(); app.event(KEY_ENTER_BREAK); app.V.logRemoveArmed = false; tick() end
+  check(app.V.screen == 4 and #core.S.events == n and sawText("only the newest entry can be removed"), "ENTER on it only says so")
+end
+
+print("\n-- any throw returns to Main")
 throw(75)
 check(app.V.screen == 1, "throw from Review Log -> MAIN (screen=" .. app.V.screen .. ")")
-app.pressKey(3); tick()
-check(app.V.screen == 2 and not core.hasPendingSetup(), "on CHANGES with nothing pending")
 throw(77)
-check(app.V.screen == 1, "throw from CHANGES with nothing pending -> MAIN")
 
-print("\n-- persistence: reload derives baselineGrp from the log")
-local core2 = assert(loadfile("tt_core.lua"))(HOSTSTUB)
-core2.init()
-check(core2.loading(), "core.init leaves the log load to wakeup")
-while core2.loading() do core2.wakeup() end
-check(core2.S.baselineGrp == last.grp, "baselineGrp re-derived on reload (" .. tostring(core2.S.baselineGrp) .. ")")
-local d2, n2 = core2.driftThisSession()
-check(n2 == 0 and d2.rud == 0 and d2.zoomCamber == 0, "drift this session is all zero after a reload")
-
-print("\n-- revert flow paints")
--- select the setup mark row (revertable) in the log and open revert confirm
-local rows
-app.pressKey(2); tick()
-for i = 1, 30 do
-  app.V.logSel = i; tick()
-  app.event(KEY_ENTER_BREAK); tick()
-  if app.V.screen == 3 then break end
-  app.V.screen = 4
-end
-check(app.V.screen == 3, "Revert Confirm reached (screen=" .. app.V.screen .. ")")
-check(sawText("Revert to this mark?"), "revert confirm header")
-app.event(KEY_ROTARY_RIGHT, 1); app.event(KEY_ENTER_BREAK); tick()
-check(app.V.screen == 6 or app.V.screen == 1, "Reverting screen or auto-completed (screen=" .. app.V.screen .. ")")
-if app.V.screen == 6 then
-  check(sawText("REVERTING TO MARK") or sawText("REVERT COMPLETE"), "reverting header")
-  -- Match each outstanding trim to whatever target the revert computed
-  -- (none left if it completed on the first paint).
-  local pr = core.revertProgress()
-  for _, a in ipairs(pr and pr.axes or {}) do
-    SIM.fm = a.fm
-    if a.axis == "camber" then SIM.camber[a.fm] = a.target else SIM.elev[a.fm] = a.target end
-    tick()
-  end
-  tick()
-end
-check(app.V.screen == 6 and app.V.revertDone, "Reverting shows done (screen=" .. app.V.screen .. ")")
-throw(88)
-check(app.V.screen == 1, "a throw returns to MAIN from the done state (screen=" .. app.V.screen .. ")")
-last = core.S.events[#core.S.events]
-check(last and last.type == "revert", "revert event logged (" .. tostring(last and last.type) .. ")")
+print("\n-- the wheel passes over the empty key")
+app.V.focus = 2
+app.event(KEY_ROTARY_RIGHT, 1); check(app.V.focus == 4, "right: 2 -> 4")
+app.event(KEY_ROTARY_LEFT, 1); check(app.V.focus == 2, "left: 4 -> 2")
+app.event(KEY_ROTARY_RIGHT, 5); check(app.V.focus == 4, "a fast spin too")
+app.V.focus = 1
 
 print("\n-- touch: only TOUCH_END acts, and a screen-changing key can't see its own tap's other phases")
 tick()
-local kr = app.V.keyRects[3]
-check(kr ~= nil, "CHANGES key rect recorded by paint")
+local kr = app.V.keyRects[2]
+check(kr ~= nil, "REVIEW LOG key rect recorded by paint")
 if kr then
   local cx, cy = kr.x + kr.w / 2, kr.y + kr.h / 2
   app.event(TOUCH_START, cx, cy, EVT_TOUCH); tick()
   check(app.V.screen == 1, "press phase alone does nothing (screen=" .. app.V.screen .. ")")
   app.event(TOUCH_END, cx, cy, EVT_TOUCH); tick()
-  check(app.V.screen == 2, "release phase opens CHANGES (screen=" .. app.V.screen .. ")")
+  check(app.V.screen == 4, "release phase opens the log (screen=" .. app.V.screen .. ")")
   app.event(TOUCH_MOVE, cx, cy, EVT_TOUCH); app.event(TOUCH_LONG, cx, cy, EVT_TOUCH); tick()
-  check(app.V.screen == 2, "move/long phases landing on the new screen are consumed (screen=" .. app.V.screen .. ")")
+  check(app.V.screen == 4, "move/long phases landing on the new screen are consumed (screen=" .. app.V.screen .. ")")
   app.event(KEY_RTN_FIRST, nil, nil, EVT_KEY); tick(); tick()
   check(app.V.screen == 1, "RTN (an EVT_KEY event) still works (screen=" .. app.V.screen .. ")")
 end
@@ -517,7 +425,7 @@ check(core.telemetryState() == "stale" and sawText("stale telemetry"), "main war
 SIM.altAge = 100; tick()
 
 print("\n-- small layout")
-drawn = {}; app.paint(640, 360); app.V.screen = 2; app.paint(640, 360); app.V.screen = 4; app.paint(640, 360)
+drawn = {}; app.paint(640, 360); app.V.screen = 4; app.paint(640, 360)
 app.V.screen = 1
 check(true, "640x360 paints without error")
 
@@ -602,7 +510,7 @@ do
   for i = 1, 40 do core.wakeup(); painted("load " .. i) end
   core.recordLaunch(126, "ft"); painted("throw"); core.undo(); painted("undo")
   core.change(); painted("mark"); core.change(); painted("cancel")
-  core.change(); core.undo(); painted("undo mark"); core.acceptBaseline(); painted("accept"); core.undo(); painted("undo accept")
+  core.change(); core.undo(); painted("undo mark")
   check(pmax < 12000 and #core.S.launches == nThrows, "no paint after a load, a throw, an undo or a mark over 12k (" .. pmax .. ", " .. pwhere .. ")")
   -- a change made before the load is done finishes the load first, so it is never lost
   core.S.ready = false; core.init()

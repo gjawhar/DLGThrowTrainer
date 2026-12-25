@@ -502,7 +502,7 @@ scenario("a key pressed while a long log loads", function()
   local t = core("tt")
   check(t.loading(), "still loading")
   local n = #t.S.events
-  for _, f in ipairs({ "change", "undo", "erase", "acceptBaseline" }) do
+  for _, f in ipairs({ "change", "undo", "erase" }) do
     local cost = count(t[f])
     check(cost < 3000 and t.loading(), f .. " doesn't load the rest in one go (" .. cost .. ")")
   end
@@ -598,7 +598,7 @@ scenario("the running totals are the same as a fresh count", function()
   for i = 1, 400 do
     local what = rnd(8)
     if what < 3 then c.recordLaunch(60 + rnd(140), "ft") elseif what < 5 then c.change()
-    elseif what < 7 then c.undo() else c.acceptBaseline() end
+    elseif what < 7 then c.undo() else c.recordLaunch(60 + rnd(140), "ft"); c.change() end
     NOW = NOW + 1
     c.currentGroup(); local kept = flat(c.S.index)
     c.S.index = nil; c.currentGroup(); local fresh = flat(c.S.index)

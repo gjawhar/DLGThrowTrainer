@@ -36,13 +36,9 @@ for _, mode in ipairs({ "tt", "nf" }) do
       W, H = sz[1], sz[2]
       local at = mode .. " " .. W .. "x" .. H .. " screen "
       local V = WG.app.V
-      local list = mode == "tt" and { 1, 2, 3, 4, 5, 6 } or { "auto", "history", "histrecap", "badges", "stats" }
+      local list = mode == "tt" and { 1, 4 } or { "auto", "history", "histrecap", "badges", "stats" }
       for _, s in ipairs(list) do
         if mode == "nf" and s == "histrecap" then V.histFlight = core("nf").history()[1] end
-        if mode == "tt" and (s == 3 or s == 6) then
-          core("tt").S.revertTarget = nil
-          V.revertMark = { toBaseline = true }
-        end
         V.screen = s
         go("wakeup, new screen", 1, 10000)
         if V.screen ~= s then V.screen = s end
@@ -67,7 +63,7 @@ local c = core("tt")
 local function act(what, f) note("change to the log", count(f), 3000, what); paint("after " .. what); go("wakeup, steady", 2, 5000) end
 act("mark", c.change); act("cancel", c.change); act("mark again", c.change); act("undo mark", c.undo)
 act("throw", function() c.recordLaunch(126, "ft") end); act("undo throw", c.undo)
-act("accept", c.acceptBaseline); act("undo accept", c.undo); act("erase", c.erase)
+act("erase", c.erase)
 for _, k in ipairs({ "change to the log", "create", "wakeup while loading", "wakeup, steady", "wakeup, new screen", "wakeup in flight", "wakeup while switching", "paint", "paint, Nice Flight!", "event", "settings page" }) do
   local w = worst[k]
   local over = w[1] > w[2]

@@ -36,9 +36,10 @@ local function memory(where)
   table.sort(t)
   say("memory", where, "lua", math.floor(collectgarbage("count")), table.concat(t, " "))
 end
--- height and top in metres, seconds in the air; mid() runs at the top
-local function fly(height, top, seconds, mid)
+-- height and top in metres, seconds in the air; mid() runs at the top, held() with the launch button down
+local function fly(height, top, seconds, mid, held)
   alt = 0; simulator.setAnalog(0, 100); frames(2); readings()
+  if held then held() end
   simulator.setAnalog(ZOOM, 100); simulator.setAnalog(0, 0)
   for i = 1, 10 do alt = height * i / 10; frames(0.2) end
   readings()
@@ -58,6 +59,13 @@ PARTS = {
     simulator.press("FS4"); frames(3); shot("5-settings")
     -- the first ENTER gives the page Ethos's focus (it has none yet), the next one presses the button
     simulator.press("ENTER"); frames(1); simulator.press("ENTER"); frames(4); shot("6-throw-trainer")
+  end,
+  change = function()                         -- the pilot moves the rudder offset, then throws
+    local v = system.getSource("V_RudOffset")
+    say("rudder offset", tostring(v and pcall(v.value, v, 12)), tostring(v and v:value()))
+    fly(38, 45, 16, nil, function() shot("6b-change-sensed") end)
+    frames(6); shot("6c-change-marked")
+    simulator.press("FS3"); frames(2); shot("6d-fs3-does-nothing")
   end,
   inair = function()
     fly(40, 60, 30, function()

@@ -325,7 +325,7 @@ end
 
 local function appOf(widget)
   if widget.gen ~= gen and screen then
-    widget.app = screen.new({ keys = { "CHANGE", "LOG", "SETUP", "CONFIG" }, needsFocus = true })
+    widget.app = screen.new({ keys = { "CHANGE", "LOG", false, "CONFIG" }, needsFocus = true })
     widget.gen = gen
     apps[widget] = widget.app
   end

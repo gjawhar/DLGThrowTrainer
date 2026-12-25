@@ -177,6 +177,10 @@ try:
         check(saved_mode() == "nf", "the question's answer is saved")
         macro("switch")
         check(saved_mode() == "tt", "settings switch to Throw Trainer")
+        macro("change")
+        new = rows(read(F + "tt_events.csv"))[ev:]
+        check(len(new) == 1 and re.search(r",setup,\d+,,,12(\.0)?,", new[0]), "a setup change is marked by the next throw: " + str(new))
+        ev, nf1, tt1 = ev + len(new), len(rows(read(F + "nf_flights.csv"))), len(rows(read(F + "tt_launches.csv")))
         macro("inair")
         check(len(rows(read(F + "tt_events.csv"))) == ev, "no setup change marked by an ENTER too many")
         check(saved_mode() == "nf", "a switch asked for in the air happens after landing")
