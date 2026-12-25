@@ -256,6 +256,40 @@ for _, withStat in ipairs({ true, false }) do
   FAULT = on("a", "config.csv"); core.S.cfg.window = 9; core.saveConfig(); run(5)
   check(core.status() == "can't save settings - retrying", "the same for a setting"); FAULT = NONE; run(3); check(core.status() == nil, "  and stops")
 
+  -- a throw waiting for the plane it was flown with
+  card(); boot(unreadable("launches.csv")); run(5); core.recordLaunch(441, "ft"); local at = now; plane(2); FAULT = NONE; run()
+  text, bad = core.status()
+  check(text == "throw not saved yet - go back to Bull Nose" and bad, "a throw waiting for the other plane: the screen says so")
+  plane(1); run(); check(last() == 441 and core.S.launches[n()].ts == at and core.status() == nil, "  saved on the way back, with its own time")
+  check(core.S.events[#core.S.events].type == "power" and core.S.launches[n()].grp > core.S.launches[n() - 1].grp, "  in a set after the power-up")
+  -- a card that reads but won't be written: every plane still shows its throws
+  card(); boot(function(o) return o == "a" or o == "w" end); run(); core.recordLaunch(442, "ft"); plane(2); run()
+  check(n() == 150 and core.status() == "can't save throws - retrying", "card that can't be written: the other plane's throws are there")
+  plane(1); run(); check(n() == 151 and last() == 442, "  and the unsaved one is still there on the way back")
+  FAULT = NONE; run(5); bootOk(); check(n() == 151 and last() == 442, "  and saved once it can be")
+
+  -- a long list of settings is read in pieces
+  card(); local long = {}
+  for i = 1, 400 do long[i] = (i % 2 == 0 and "G1" or "G2") .. ",window," .. i .. "," end
+  put("config.csv", table.concat(long, "\n") .. "\n", "ab"); start["config.csv"] = slurp("config.csv")
+  boot(); local most = 0
+  for _ = 1, 30 do now = now + 1; local c = 0; debug.sethook(function() c = c + 1 end, "", 1); core.wakeup(); debug.sethook(); most = math.max(most, c) end
+  check(core.S.cfg.window == 400 and core.S.cfg.floor == 40 and most < 16000, "400 setting changes on file: read in pieces (" .. most .. ")")
+
+  -- the size decides whether a line landed, not the calls
+  if withStat then
+    card(); bootOk(); local hide = 0
+    CUTAT = 9; FAULT = function(o, p) return p:find("launches", 1, true) and (o == "stat" or o == "r" or o == "write") end
+    core.recordLaunch(443, "ft"); FAULT = NONE; run(3); core.recordLaunch(444, "ft"); bootOk()
+    check(n() == 152 and core.S.launches[151].h == 443 and last() == 444, "a line cut short while the size can't be asked is saved again")
+    card(); boot(on("r", "none.tmp")); run(); os.stat = function(p) if FAULT("stat", p) then return nil end return stat(p) end
+    CUTAT = 9; FAULT = function(o, p) return p:find("launches", 1, true) and (o == "stat" or o == "r" or o == "write") end
+    core.recordLaunch(443, "ft"); FAULT = NONE; run(3); core.recordLaunch(444, "ft"); bootOk()
+    check(n() == 152 and core.S.launches[151].h == 443 and last() == 444, "  the same where errors have no text")
+    os.stat = stat
+  end
+  check(core.recordLaunch(0, "ft") == "low" and n() > 0, "a 0 ft reading is no throw")
+
   -- 9. fresh card, a second plane, sample throws, a renamed plane
   card(); for _, f in ipairs(FILES) do rremove("Files/" .. f); start[f] = "" end
   boot(); run(6)
@@ -362,7 +396,7 @@ for _, withStat in ipairs({ true, false }) do
     for at = 1, calls do
       card(); local k = 0; CUTAT = at % 50
       FAULT = function(o) if not real(o) then return false end k = k + 1 return k >= at and k < at + width end
-      local ok, e = pcall(session); run(30)
+      local ok, e = pcall(session); run(50)
       local why = not ok and "error " .. tostring(e) or intact(true, width == 40)      -- a setting may go with half a minute of no card at all
       if why then bad[#bad + 1] = at .. ": " .. why end
     end

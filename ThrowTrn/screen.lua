@@ -226,9 +226,6 @@ function screen.new(opts)
     if status then
       lcd.color(fault and p.bad or p.armed)
       draw.textAt(pad, sy, status, w - pad * 2)
-    elseif core.S.ioError then
-      lcd.color(p.bad)
-      draw.textAt(pad, sy, "storage: " .. core.S.ioError, w - pad * 2)
     elseif core.telemetryWarning() then
       lcd.color(p.bad)
       draw.textAt(pad, sy, core.telemetryState() == "none" and "no telemetry link" or "stale telemetry", w - pad * 2)
@@ -329,11 +326,15 @@ function screen.new(opts)
       -- labeled with its own value.
       local stripH = h - pad * 2
       if stripH < m.th * 2 then stripH = m.th * 2 end
-      draw.strip(pad, pad, w - pad * 2, stripH, core.strip(m.bars), m, p)
-      if core.logUnread() then
+      local status, fault = core.status()
+      local top = pad
+      if fault then                         -- a line above the bars, or in the middle when there are none
+        lcd.font(FONT_S)
         lcd.color(p.bad)
-        draw.textAt(pad, pad + math.floor(stripH / 2) - m.th, core.status() or "", w - pad * 2)
+        draw.textAt(pad, core.logUnread() and pad + math.floor(stripH / 2) - m.th or pad, status, w - pad * 2)
+        top = pad + m.th
       end
+      draw.strip(pad, top, w - pad * 2, stripH - (top - pad), core.strip(m.bars), m, p)
       return
     end
 
@@ -474,7 +475,7 @@ function screen.new(opts)
     local top = math.max(y, ry) + m.pad * 3
     local avail = h - top - pad
     local status = core.status()
-    local hasStatus = status ~= nil or core.S.ioError ~= nil or core.telemetryWarning()
+    local hasStatus = status ~= nil or core.telemetryWarning()
     local wantCaption = (not hasStatus) and avail > (m.th * 3)
     local capH = (wantCaption or hasStatus) and (m.th + 2) or 0
     local stripH = avail - capH
@@ -1217,9 +1218,9 @@ function screen.new(opts)
     local entries = buildLogRows()
     local total = #entries
     if total == 0 then
-      local unread = core.logUnread()
-      lcd.color(unread and p.bad or p.dim)
-      draw.textAt(pad, pad + headerH * 2, unread and (core.status() or "") or "no throws recorded", w - pad * 2)
+      local status, fault = core.status()
+      lcd.color(fault and p.bad or p.dim)
+      draw.textAt(pad, pad + headerH * 2, fault and status or "no throws recorded", w - pad * 2)
       return
     end
 

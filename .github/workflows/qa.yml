@@ -32,3 +32,29 @@ jobs:
         with: { path: ~/.cache/ethos-tools, key: ethos-sim-X20RS-26.2.1 }
       - env: { GITHUB_TOKEN: "${{ github.token }}" }
         run: qa/sim/run_files.sh ../ethos-tools X20RS $ETHOS
+  app:
+    name: App on the simulator (${{ matrix.radio }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { radio: [X20RS, X14] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: git clone --depth 1 https://github.com/FrSkyRC/ethos-tools.git ../ethos-tools && pip install -q pillow
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ethos-tools, key: "ethos-sim-${{ matrix.radio }}-26.2.1" }
+      - env: { GITHUB_TOKEN: "${{ github.token }}" }
+        run: qa/sim/run_app.sh ../ethos-tools ${{ matrix.radio }} $ETHOS
+      - if: always()
+        run: cd qa-out/app-${{ matrix.radio }} && python3 ../../qa/sim/shots_to_notes.py 02-season.png 04-log-unreadable.png
+      - if: always()
+        run: cd qa-out/app-${{ matrix.radio }} && python3 ../../qa/sim/shots_to_notes.py 05-log-unreadable-review.png 07-gliders-unreadable.png
+      - if: always()
+        run: cd qa-out/app-${{ matrix.radio }} && python3 ../../qa/sim/shots_to_notes.py 09-cant-save.png 12-half.png
+      - if: always()
+        run: cd qa-out/app-${{ matrix.radio }} && python3 ../../qa/sim/shots_to_notes.py 13-half-unreadable.png 01-fresh.png
+      - if: always()
+        run: cd qa-out/app-${{ matrix.radio }} && python3 ../../qa/sim/shots_to_notes.py 03-review-log.png 11-after-kill.png

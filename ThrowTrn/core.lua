@@ -222,6 +222,12 @@ end
 
 -- ---------------------------------------------------------------- files
 
+-- Has this moment come? Also when the clock was set back in the meantime.
+local function due(t)
+  local now = os.time()
+  return not t or now >= t or t - now > 10
+end
+
 -- nil whatever way this firmware says no: some calls raise instead.
 local function fopen(p, mode)
   local ok, f = pcall(io.open, p, mode)
@@ -243,8 +249,9 @@ local function tryDir(dir)
   local path = dir .. "probe.tmp"
   local f = io.open(path, "w")
   if not f then return false end
-  f:write("x")
-  f:close()
+  local ok = put(f, "x")
+  pcall(f.close, f)
+  if not ok then return false end
   if os.remove then
     pcall(os.remove, path)
     local _, _, err = pcall(io.open, dir .. "none.tmp", "r")
@@ -265,6 +272,10 @@ local function resolveDir()
   for i = 1, #candidates do
     local ok, works = pcall(tryDir, candidates[i])
     if ok and works then return candidates[i] end
+  end
+  for i = 1, #candidates do                 -- can't be written now, but it is the one
+    local f = fopen(candidates[i] .. "gliders.csv", "r")
+    if f then pcall(f.close, f) return candidates[i] end
   end
   return nil
 end
@@ -327,7 +338,8 @@ local TORN = "#torn"
 local function logCut(commas)
   return function(line)
     local _, n = string.gsub(line, ",", "")
-    return n >= commas and string.sub(line, -1) == "," and "\n" or TORN .. "\n"
+    local whole = n >= commas and string.sub(line, -1) == "," or n == commas - 1 and string.sub(line, -3) == ",ok"
+    return whole and "\n" or TORN .. "\n"
   end
 end
 local CUT = {
@@ -343,8 +355,9 @@ local function fileInfo(p)
   if os.stat then
     local ok, st = pcall(os.stat, p)
     if ok and st then
-      S.statOk = true
-      return true, type(st) == "table" and tonumber(st.size) or nil
+      local size = type(st) == "table" and tonumber(st.size) or nil
+      if size then S.statOk = true end
+      return true, size
     end
   end
   local ok, f, err = pcall(io.open, p, "r")
@@ -385,7 +398,11 @@ local function openLines(base)
         local last = rest                           -- the last line, without its newline
         rest, qi, qn = "", 1, 0
         S.torn[base] = CUT[base](last)
-        if S.torn[base] == "\n" then return last end
+        if S.torn[base] == "\n" then
+          local q = S.unsaved[base]
+          if q and q[1] == last then S.torn[base] = TORN .. "\n" end     -- will be saved again
+          return last
+        end
       else
         local ok, chunk = pcall(function() return f:read(CHUNK) end)
         if not ok then
@@ -464,7 +481,7 @@ local diag
 local function appendLine(base, line)
   local p = path(base)
   local there, before = fileInfo(p)
-  if there == false then before = 0 end
+  if there == false and not S.seen[base] then before = 0 end
   local f = fopen(p, "a")
   if not f then return false end
   local text = (S.torn[base] or "") .. line .. "\n"
@@ -473,7 +490,7 @@ local function appendLine(base, line)
   local _, after = fileInfo(p)
   if before and after then                  -- the sizes know better than the calls
     if after == before then return false end        -- nothing landed
-    ok, S.unsure = after >= before + #text, 0
+    ok, S.unsure = after == before + #text, 0
   else
     -- Not known: say it failed. If it did land, the second copy of the line is
     -- passed over when the log is read. (Three times, then believe the calls.)
@@ -503,7 +520,7 @@ local function append(base, line)
   local q = S.unsaved[base] or {}
   S.unsaved[base] = q
   q[#q + 1] = line
-  if #q > 1 and os.time() < (S.unsavedAt or 0) then return false end
+  if #q > 1 and not due(S.unsavedAt) then return false end
   S.unsavedAt = os.time() + 1
   if flush(base) then return true end
   S.unsavedSince = S.unsavedSince or os.time()
@@ -514,10 +531,12 @@ local function appendRow(base, fields) return append(base, table.concat(fields, 
 
 local function pollUnsaved()
   if not next(S.unsaved) then S.unsavedSince = nil return end
-  if os.time() < (S.unsavedAt or 0) then return end
+  if not due(S.unsavedAt) then return end
   S.unsavedAt = os.time() + 1
   for _, base in ipairs({ "gliders", "launches", "events", "config" }) do
-    local n = S.unsaved[base] and #S.unsaved[base]
+    -- not while it is being read a slice at a time: the reader adds these itself
+    local busy = S.load and S.load.next and S.load.stage == base or base == "config" and S.cfgRead
+    local n = not busy and S.unsaved[base] and #S.unsaved[base]
     if n and flush(base) then diag("io_back", string.format("saved %d %s late", n, base)) end
   end
 end
@@ -625,7 +644,7 @@ end
 
 local function modelName()
   local ok, n = pcall(model.name)
-  if ok and type(n) == "string" and n ~= "" then return n end
+  if ok and type(n) == "string" and n ~= "" then return (string.gsub(n, "[,\r\n]", " ")) end
   return "model"
 end
 
@@ -646,9 +665,12 @@ local function bindIdentity(acceptMissing)
   S.gid     = nil
 
   if S.dir then
-    if not flush("gliders") then return nil, "unsaved" end   -- its own row may be in there
+    flush("gliders")
     local rows, why = readRows("gliders")
     if not rows then return nil, why end
+    local q = S.unsaved.gliders or {}        -- rows still waiting to be saved
+    if why == "missing" and #q > 0 then return nil, "unsaved" end
+    for i = 1, #q do rows[#rows + 1] = splitLine(q[i]) end
     if why == "missing" and not acceptMissing then
       for _, base in ipairs({ "launches", "events", "config" }) do
         if fileInfo(path(base)) ~= false then return nil, why end
@@ -862,7 +884,7 @@ end
 local function writeConfig()
   S.cfgSaveAt = nil
   local gid = core.configGid()
-  if not gid or not S.dir then return end    -- no glider yet: loadConfig saves it
+  if not gid or not S.dir or S.cfgRead then return end    -- loadConfig saves it when it is done
   for k, v in pairs(S.cfg) do
     if v ~= S.cfgFile[k] and type(v) ~= "table" then appendRow("config", { gid, k, tostring(v), "" }) end
   end
@@ -872,37 +894,61 @@ local function writeConfig()
   copyConfig()
 end
 
+-- Reads CFG_SLICE lines a call: the file grows by a row a change, and a wakeup
+-- has a budget. S.cfgRead is the read in progress.
+local CFG_SLICE = 60
+local function readConfig(gid)
+  local r = S.cfgRead
+  if r and r.gid ~= gid then r.close(); r = nil end
+  if not r then
+    r = { gid = gid, vals = {} }
+    r.next, r.close, r.failed = openLines("config")
+  end
+  S.cfgRead = nil
+  local head = gid .. ","
+  local function take(line)
+    if string.sub(line, 1, #head) == head and string.sub(line, -#TORN) ~= TORN then
+      local f = splitLine(line)
+      r.vals[f[2]] = f[3] or ""
+    end
+  end
+  for _ = 1, CFG_SLICE do
+    local line = r.next()
+    if not line then
+      local why = r.failed()
+      if why and why ~= "missing" then return nil, why end
+      local q = S.unsaved.config or {}        -- rows still waiting to be saved
+      for i = 1, #q do take(q[i]) end
+      return r.vals
+    end
+    take(line)
+  end
+  S.cfgRead = r
+  return nil
+end
+
 local function loadConfig()
   local gid = core.configGid()
-  local rows, why = {}, nil
-  if gid and S.dir then
-    rows, why = nil, "unsaved"
-    if flush("config") then rows, why = readRows("config") end
-  end
-  S.cfgRetryAt = os.time() + 1
-  if not rows then readFailed("settings", "config", why) end
+  local vals, why = {}, nil
+  if gid and S.dir then vals, why = readConfig(gid)
+  elseif S.cfgRead then S.cfgRead.close(); S.cfgRead = nil end
+  S.cfgRetryAt = os.time() + (S.cfgRead and 0 or 1)
+  if why then readFailed("settings", "config", why) end
   local edits = {}
   if S.cfgPending and S.cfgPending == S.modelId then
-    if not rows or not gid then return end                  -- still not
+    if not vals or not gid then return end                  -- still not
     for k, v in pairs(S.cfg) do
       if S.cfgFile[k] ~= v then edits[k] = v end             -- changed since, not yet written
     end
   end
   S.cfg = defaults()
-  for i = 1, #(rows or {}) do
-    local r = rows[i]
-    if r[1] == gid then
-      local key, raw = r[2], r[3]
-      local num = tonumber(raw)
-      if num then S.cfg[key] = num
-      elseif raw == "" then S.cfg[key] = nil
-      else S.cfg[key] = raw end
-    end
+  for key, raw in pairs(vals or {}) do
+    if raw == "" then S.cfg[key] = nil else S.cfg[key] = tonumber(raw) or raw end
   end
   applyUnitDefaults()
   copyConfig()
-  S.cfgPending = not (rows and gid) and S.modelId or false
-  if not rows then return end
+  S.cfgPending = not (vals and gid) and S.modelId or false
+  if not vals then return end
   readWorked("settings")
   if next(edits) then
     for k, v in pairs(edits) do S.cfg[k] = v end
@@ -915,14 +961,14 @@ end
 local CFG_GAP_SEC = 2
 function core.saveConfig()
   if S.cfgSaveAt then return end
-  if os.time() < (S.cfgSavedAt or 0) + CFG_GAP_SEC then S.cfgSaveAt = S.cfgSavedAt + CFG_GAP_SEC return end
+  if not due((S.cfgSavedAt or 0) + CFG_GAP_SEC) then S.cfgSaveAt = S.cfgSavedAt + CFG_GAP_SEC return end
   S.cfgSavedAt = os.time()
   writeConfig()
 end
 
 local function pollConfig()
-  if S.cfgSaveAt and os.time() >= S.cfgSaveAt then S.cfgSavedAt = os.time(); writeConfig() end
-  if S.cfgPending and S.gid and os.time() >= (S.cfgRetryAt or 0) then
+  if S.cfgSaveAt and due(S.cfgSaveAt) then S.cfgSavedAt = os.time(); writeConfig() end
+  if S.cfgPending and S.gid and due(S.cfgRetryAt) then
     loadConfig()
     if not S.cfgPending then core.resolveRxSource() end
   end
@@ -1402,6 +1448,11 @@ function core.status()
     local u = S.unsaved
     return "can't save " .. ((u.launches or u.events or u.gliders) and "throws" or "settings") .. " - retrying", true
   end
+  for i = 1, #S.held do                     -- flown with a plane that isn't selected now
+    local t = S.held[i]
+    if t.modelId ~= S.modelId then return "throw not saved yet - go back to " .. t.name, true end
+  end
+  if S.ioError then return "storage: " .. S.ioError, true end
   return S.load and "loading throw log" or nil
 end
 
@@ -1437,29 +1488,29 @@ end
 -- wrong set, or under no glider at all. Lost only if the radio is switched off
 -- first. The model id keeps it with the plane that flew it.
 local function holdThrow(height, unit, ts)
-  S.held[#S.held + 1] = { h = height, u = unit, ts = ts, modelId = S.modelId }
+  S.held[#S.held + 1] = { h = height, u = unit, ts = ts, modelId = S.modelId, name = S.name }
   S.heldRetryAt = os.time() + 1
   diag("held", string.format("h=%s waiting=%d", tostring(height), #S.held))
   return "held"
 end
 
-local function pollHeld()
-  if #S.held == 0 or S.load or S.inHeld or os.time() < (S.heldRetryAt or 0) then return end
+-- One a wakeup (each costs what a throw costs), or all of them.
+local function pollHeld(all)
+  if #S.held == 0 or S.load or S.inHeld or not all and not due(S.heldRetryAt) then return end
   S.inHeld = true
-  local other = {}
-  while #S.held > 0 do                      -- one at a time: an error costs none of them
-    local t = S.held[1]
+  local i = 1
+  while S.held[i] do
+    local t, n = S.held[i], #S.held
     if t.modelId == S.modelId then
-      local n = #S.held
       local _, st = pcall(core.recordLaunch, t.h, t.u, t.ts)
-      table.remove(S.held, 1)
+      table.remove(S.held, i)
       if #S.held == n then break end        -- held again (at the end): try later
       diag("throw", string.format("h=%d %s was held, %s", t.h, t.u, tostring(st)))
+      if not all then break end
     else
-      other[#other + 1] = table.remove(S.held, 1)
+      i = i + 1
     end
   end
-  for i = 1, #other do S.held[#S.held + 1] = other[i] end
   S.inHeld = false
 end
 
@@ -2530,7 +2581,8 @@ local function identify(boot, tries)
     startLoad(who == "new", boot)
     core.resolveRxSource()          -- its name comes from the settings
     S.lastSources = sourcesSummary()
-    if not boot then
+    if S.switched then
+      S.switched = nil
       diag("model", string.format("%s %s%s %s stale=%s floor=%s", S.name or "?", S.modelId or "?",
         who == "new" and " (new)" or "", S.lastSources, tostring(S.cfg.stale), tostring(S.cfg.floor)))
     end
@@ -2546,14 +2598,20 @@ end
 -- One slice. False when there is nothing to do but wait for the next try.
 local function bootLoadStep()
   local ld = S.load
-  if ld.retryAt and os.time() < ld.retryAt then return false end
+  if ld.retryAt and not due(ld.retryAt) then return false end
   ld.retryAt = nil
   if ld.stage == "identity" then return identify(ld.boot, ld.tries) ~= nil end
-  if not ld.next and not flush(ld.stage) then ld.retryAt = os.time() + 1 return false end
+  if not ld.next then flush(ld.stage) end
   local budget = LOAD_SLICE
   while not ld.done and budget > 0 do
     if not ld.next then ld.next, ld.close, ld.failed = openLines(ld.stage) end
     local line = ld.next()
+    if not line and not ld.failed() and not ld.queue then   -- then what still waits to be saved
+      ld.queue, ld.again = S.unsaved[ld.stage] or {}, ld.last
+      local i = 0
+      ld.next = function() i = i + 1 return ld.queue[i] end
+      line = ld.next()
+    end
     if line then
       -- after a "#torn" the last whole line may come once more: it did land,
       -- but that couldn't be seen, so it was saved again (see appendLine)
@@ -2576,7 +2634,7 @@ local function bootLoadStep()
         return false
       end
       if ld.stage == "launches" then
-        ld.stage, ld.next, ld.last, ld.again = "events", nil, nil, nil
+        ld.stage, ld.next, ld.last, ld.again, ld.queue = "events", nil, nil, nil, nil
       else
         ld.done = true
         finishLog(ld.launches, ld.events)
@@ -2605,6 +2663,7 @@ local function bootLoadStep()
     end
   else
     S.load = nil
+    if ld.boot then S.bootModel = nil end
     core.currentGroup()
     memRow()
   end
@@ -2616,8 +2675,7 @@ ensureLoaded = function()
   while S.load do
     if not bootLoadStep() then return false end
   end
-  S.heldRetryAt = 0
-  pollHeld()                      -- before whatever the caller is about to add
+  pollHeld(true)                  -- before whatever the caller is about to add
   return true
 end
 
@@ -2628,7 +2686,7 @@ local function stashThrows()
   for i = 1, #S.launches do
     local r = S.launches[i]
     if not r.seed and r.seq then
-      S.held[#S.held + 1] = { h = r.h, u = core.unitOf(r), ts = r.ts, modelId = S.modelId }
+      S.held[#S.held + 1] = { h = r.h, u = core.unitOf(r), ts = r.ts, modelId = S.modelId, name = S.name }
     end
   end
 end
@@ -2636,7 +2694,7 @@ end
 -- Look for the folder again every few seconds, and when it is back start over
 -- from the card.
 local function pollDir()
-  if os.time() < (S.dirRetryAt or 0) then return end
+  if not due(S.dirRetryAt) then return end
   S.dirRetryAt = os.time() + 5
   if not resolveDir() then return end
   stashThrows()
@@ -2658,6 +2716,7 @@ function core.init()
   loadConfig()                    -- defaults, no glider yet
   resetLog()
   S.load = { stage = "identity", boot = true, tries = 0 }
+  S.bootModel = S.modelId
   -- Fresh trim/VAR baseline every boot, per the pilot's own spec -- see
   -- core.captureSetupBaseline's comment for why this does NOT also touch
   -- S.baselineGrp (the COMPARE label's mark count, which must survive a
@@ -2711,10 +2770,11 @@ function core.wakeup()
     -- This wakeup lets go of the old plane, the next finds the new one.
     if S.cfgSaveAt then writeConfig() end     -- the old plane's last change
     stashThrows()
-    S.modelId, S.gid = modelIdString(), nil
+    S.modelId, S.gid, S.switched = modelIdString(), nil, true
     resetLog()
     loadConfig()                              -- defaults meanwhile
-    S.load = { stage = "identity", boot = false, tries = 0 }
+    -- back on the plane the radio was switched on with, before its log was in?
+    S.load = { stage = "identity", boot = S.bootModel == S.modelId, tries = 0 }
     core.captureSetupBaseline()
     -- The template's logic switches re-initialise on a model switch and
     -- fire the same ALT_CALL pulse they fire ~3 s after boot (seen twice
@@ -2812,7 +2872,7 @@ function core.wakeup()
   -- poller below keeps running meanwhile (skipping them lost Nice Flight!'s
   -- flight-mode history); anything that would change the log (a capture, a
   -- setup mark, a key) finishes the load first via ensureLoaded.
-  if S.load then bootLoadStep() end
+  if S.load and not S.cfgRead then bootLoadStep() end    -- one slice a wakeup: settings first
   if not S.dir and S.cardReady then pollDir() end
   pollUnsaved()
   pollConfig()
