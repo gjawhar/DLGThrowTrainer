@@ -13,6 +13,10 @@ The approved mock-up is the spec; the two separate apps are not changed by it.
 - **First start** copies what the two apps saved (`import.lua`). Their own files are
   only ever read. After that the apps don't share anything.
 
+- **Nothing saved is ever rewritten** (`nf_diag.csv`/`tt_diag.csv` excepted). Undo,
+  erase, a setting: each adds a line. What can't be saved yet waits in memory, is on
+  screen, and is saved as soon as the card takes it; the status line says so.
+
 | File | What it does |
 | --- | --- |
 | `main.lua` | registers the widget; loads `host.lua` in the first create |

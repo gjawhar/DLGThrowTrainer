@@ -2,6 +2,7 @@
 -- and takes pictures. run.py writes PART above this text and starts it.
 --   stick 0 = launch button (Launch mode), stick 1 = Zoom, stick 2 = Landing
 local DIR = "/documents/"
+local ZOOM, LAND = 2, 1                      -- setAnalog counts sticks 1 and 2 the other way round
 local alt = 0                                -- metres
 local function frames(seconds)
   for _ = 1, math.floor(seconds / 0.05) do
@@ -38,15 +39,15 @@ end
 -- height and top in metres, seconds in the air; mid() runs at the top
 local function fly(height, top, seconds, mid)
   alt = 0; simulator.setAnalog(0, 100); frames(2); readings()
-  simulator.setAnalog(1, 100); simulator.setAnalog(0, 0)
+  simulator.setAnalog(ZOOM, 100); simulator.setAnalog(0, 0)
   for i = 1, 10 do alt = height * i / 10; frames(0.2) end
   readings()
-  simulator.setAnalog(1, 0); frames(5)
+  simulator.setAnalog(ZOOM, 0); frames(5)
   for i = 1, 10 do alt = height + (top - height) * i / 10; frames(seconds / 20) end
   readings()
   if mid then mid() end
   for i = 1, 10 do alt = top * (1 - i / 10); frames(seconds / 20) end
-  simulator.setAnalog(2, 100); frames(2); readings(); frames(3); simulator.setAnalog(2, 0); frames(2)
+  simulator.setAnalog(LAND, 100); frames(2); readings(); frames(3); simulator.setAnalog(LAND, 0); frames(2)
 end
 for i = 0, 2 do simulator.setAnalog(i, 0) end
 PARTS = {
