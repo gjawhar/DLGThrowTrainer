@@ -7,7 +7,7 @@ local fails, passes = 0, 0
 local function check(ok, msg)
   if ok then passes = passes + 1; print("  ok   " .. msg) else fails = fails + 1; print("  FAIL " .. msg) end
 end
-local HOSTSTUB = { VERSION = "1.0.0", dir = "/scripts/DLGCoach/Files/", files = assert(loadfile("files.lua"))() }
+local HOSTSTUB = { VERSION = "1.0.0", dir = "/scripts/DLGCoach/Files/", errSays = true, files = assert(loadfile("files.lua"))() }
 function HOSTSTUB.units() return "ft" end
 function HOSTSTUB.sensorUnit() end
 function HOSTSTUB.theme() return 2 end
@@ -36,9 +36,7 @@ local function flight(max)
   SIM.fm = 2; SIM.alt = 0; run(1); SIM.fm = 3; SIM.alt = 90; run(1); SIM.fm = 0; run(4)
   SIM.alt = max; run(5); SIM.alt = 0; SIM.fm = 4; run(3); SIM.fm = 0; run(1)
 end
-local function body(name)                       -- without the "# end" of a rewrite
-  return ((data(name) or ""):gsub("# end\n", ""))
-end
+local function body(name) return data(name) or "" end
 local function healthy() FS.fault, FS.off, FS.dieAfter = nil, false, nil end
 
 -- What must be true after a healthy restart; new = the session's own flights too.
@@ -48,12 +46,13 @@ local function intact(new)
   local f, b, cfg = body("nf_flights.csv"), body("nf_badges.csv"), body("nf_config.csv")
   if f:sub(1, #F0) ~= F0 then return "saved flights changed" end
   if b:sub(1, #B0) ~= B0 then return "saved badges changed" end
+  f, b = counted(f), counted(b)
   if not cfg:find("Whip Tail,rxSensor,ADC2", 1, true) then return "the other plane's RX source" end
   if not cfg:find("niceHeight,") or c.S.cfg.niceHeight ~= (new and 320 or c.S.cfg.niceHeight) then return "settings " .. tostring(c.S.cfg.niceHeight) end
   if c.S.cfg.niceHeight ~= 350 and c.S.cfg.niceHeight ~= 320 then return "nice height " .. c.S.cfg.niceHeight end
   for l in f:gmatch("[^\n]+") do
     local _, n = l:gsub(",", "")
-    if n ~= 12 and new then return "broken row " .. l end
+    if n ~= 12 and new and l:sub(-5) ~= "#torn" then return "broken row " .. l end
   end
   if new then
     for _, h in ipairs(FLIGHTS) do
@@ -66,7 +65,7 @@ local function intact(new)
   end
   local n = 0
   for _, p in ipairs(c.S.acc.order) do n = n + p.throws end
-  if n < OLD + (new and 3 or 0) then return "only " .. n .. " flights loaded" end
+  if n < OLD or new and n ~= OLD + 3 then return n .. " flights loaded" end
   if FS.handles ~= 0 then return FS.handles .. " files left open" end
 end
 local function session()
@@ -89,11 +88,13 @@ check(select(2, c.status()) and lines(data("nf_flights.csv")) == OLD, "a flight 
 healthy(); run(3)
 check(lines(data("nf_flights.csv")) == OLD + 1 and not select(2, c.status()), "and is saved later")
 card(); boot(); c.erase(); run(8)
-check(lines(data("nf_flights.csv")) == 0 and lines(data("nf_badges.csv")) == 0 and #c.S.acc.order == 0, "erase empties both files")
+check(#c.S.acc.order == 0 and next(c.S.B.perModel) == nil and data("nf_flights.csv") == F0 .. "#erase,,,\n", "erase: nothing left to see, by adding a line")
+boot(); run(8); check(#c.S.acc.order == 0 and #c.history() == 0 and next(c.S.B.perModel) == nil, "still erased after a restart")
 card(); FS.files = {}; boot(); check(not c.loading(), "a fresh card is ready within seconds")
 c.seedDemo(); run(8); check(#c.history() == 3, "samples show")
 flight(200); run(8)
-check(lines(data("nf_flights.csv")) == 1 and not (data("nf_flights.csv")):find(",1\n"), "the first real flight clears them")
+check(#c.S.acc.order == 1 and c.S.acc.order[1].throws == 1 and c.S.B.perModel["Whip Tail"] == nil, "the first real flight clears them")
+boot(); run(8); check(#c.S.acc.order == 1 and c.S.acc.order[1].throws == 1 and #c.history() == 0 and c.S.B.perModel["Whip Tail"] == nil and not c.S.hasSeed, "for good")
 card(); boot(); c.seedDemo(); run(5)
 FS.fault = function(p, m) if p:find("nf_badges") and m == "r" then return "open" end end
 flight(200); run(5); healthy(); run(5)

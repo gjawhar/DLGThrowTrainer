@@ -56,7 +56,7 @@ io.open = function(path, mode)
   if bad == "open" then return nil, "cannot open" end
   local pos = 1
   if mode == "r" then
-    if not FS.files[p] then return nil, "no such file" end
+    if not FS.files[p] then return nil, "No such file or directory" end
   else
     if not p:match("^/scripts/[^/]+/Files/") then return nil, "no such folder" end
     if bad == "write" then return nil, "write failed" end
@@ -205,7 +205,7 @@ local function add(row)
   if row.get then row.get() end
   FORM.rows[#FORM.rows + 1] = row
   FORM.open = true
-  return { suffix = nop, step = nop }
+  return { suffix = nop, step = nop, text = row.text, focus = function(self) FORM.focus = self end }
 end
 form = {
   openDialog = function(d) FORM.dialog = d end,
@@ -246,9 +246,19 @@ end
 function data(name) return FS.files["/scripts/DLGCoach/Files/" .. name] end
 function put(name, text) FS.files["/scripts/DLGCoach/Files/" .. name] = text end
 function old(app, name, text) FS.files["/scripts/" .. app .. "/Files/" .. name] = text end
-function lines(text)                         -- data rows: "# end" closes a rewritten file
+-- What counts of a file that is only ever added to: a line a failed save cut
+-- short ends in "#torn", and the whole line before it may come once more.
+function counted(text)
+  local out, last, again = {}, nil, nil
+  for l in (text or ""):gmatch("[^\n]+") do
+    if l:sub(-5) == "#torn" then again = last
+    elseif l ~= again then out[#out + 1] = l; last, again = l, nil end
+  end
+  return #out > 0 and table.concat(out, "\n") .. "\n" or ""
+end
+function lines(text)                         -- data rows; "#..." is a line that takes something out
   local n = 0
-  for l in (text or ""):gmatch("[^\n]+") do if l:sub(1, 1) ~= "#" then n = n + 1 end end
+  for l in counted(text):gmatch("[^\n]+") do if l:sub(1, 1) ~= "#" then n = n + 1 end end
   return n
 end
 

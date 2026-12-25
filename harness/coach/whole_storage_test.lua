@@ -49,6 +49,7 @@ local function intact(new)
   if l:sub(1, #L0) ~= L0 then return "saved throws" end
   if f:sub(1, #F0) ~= F0 then return "saved flights" end
   if b:sub(1, #B0) ~= B0 then return "saved badges" end
+  l, f = counted(l), counted(f)
   local t, n = core("tt"), core("nf")
   if t.S.gid ~= "G7" or t.S.cfg.floor ~= 61 or n.S.cfg.niceHeight ~= 350 then return "settings " .. tostring(t.S.gid) .. " " .. tostring(t.S.cfg.floor) .. " " .. tostring(n.S.cfg.niceHeight) end
   if not data("tt_config.csv"):find("G8,floor,45", 1, true) then return "the other plane's settings" end
@@ -63,10 +64,10 @@ local function intact(new)
   if FS.handles ~= 0 then return FS.handles .. " files left open" end
 end
 local kinds = { r = "open", a = "open", w = "write", read = "read", writing = "write", stat = "stat", rename = "rename" }
-local function counted(p, m) return not p:find("diag") and m ~= "load" end
+local function mine(p, m) return not p:find("diag") and m ~= "load" end
 for _, where in ipairs({ "own", "old" }) do
   local calls = 0
-  card(where); FS.fault = function(p, m) if counted(p, m) then calls = calls + 1 end end
+  card(where); FS.fault = function(p, m) if mine(p, m) then calls = calls + 1 end end
   session()
   local why = intact(true)
   check(not why, where .. ": healthy session (" .. calls .. " file calls) " .. tostring(why or ""))
@@ -76,7 +77,7 @@ for _, where in ipairs({ "own", "old" }) do
       card(where); local n = 0
       tried = tried + 1
       FS.fault = function(p, m)
-        if not counted(p, m) then return end
+        if not mine(p, m) then return end
         n = n + 1
         if width == 0 then if n >= at then FS.off = true; error("POWER OFF", 0) end
         elseif n >= at and n < at + width then return kinds[m] end

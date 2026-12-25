@@ -58,11 +58,13 @@ def model(base, widgets, layout, only=None):
     m = json.loads(json.dumps(base))
     ref = lambda c, n: {"category": c, "member": n}
     def ls(name, source):
-        return {"key": "gt", "name": name, "comment": "", "values": [source, 0], "negative": False, "activeCondition": None,
+        return {"key": "gt", "name": name, "comment": "", "values": [source, 50], "negative": False, "activeCondition": None,
                 "delayOn": 0, "delayOff": 0, "minDuration": 0, "maxDuration": 0, "confirmOn": False, "confirmOff": False, "checkInterval": 0}
     m["name"] = "Bull Nose"
-    m["logicSwitches"] = [ls(n, ref("switch", i)) for n, i in
-                          (("MOM_LAUNCH", 0), ("ZOOM_MODE", 1), ("LANDING_MODE", 2), ("ALT_CALL", 3), ("RXBAT_LOW", 4), ("SPEED", 5))]
+    # the sticks work the made-up plane: 0 launch button, 1 Zoom, 2 Landing; SD-SF stay off
+    m["logicSwitches"] = [ls(n, ref(c, i)) for n, c, i in
+                          (("MOM_LAUNCH", "analog", 0), ("ZOOM_MODE", "analog", 1), ("LANDING_MODE", "analog", 2),
+                           ("ALT_CALL", "switch", 3), ("RXBAT_LOW", "switch", 4), ("SPEED", "switch", 5))]
     first = m["flightModes"][0]
     m["flightModes"] = [dict(first, name="Cruise")] + [
         dict(first, key=i, name=n, activeCondition=ref("logic_switch", s)) for i, n, s in
@@ -72,12 +74,12 @@ def model(base, widgets, layout, only=None):
         return {"key": {"type": "sport", "module": 0, "band": 0, "rx": 0, "physId": 0x1A, "appId": app, "subId": 0}, "name": name, "displayUnit": unit,
                 "displayDecimals": dec, "writeLogs": False, "resetCondition": ref("logic_switch", 0) if name == "Altitude" else None, **MORE.get(name, {})}
     m["telemetry"] = {"competition": False, "sensors": [sensor(*x) for x in
-                                          (("Altitude", 0x0100, UNITS["m"], 1), ("RxBatt", 0xF104, UNITS["V"], 2)) if only in (None, x[0])]}
+                                          (("Altitude", 0x0100, UNITS["ft"], 0), ("RxBatt", 0xF104, UNITS["V"], 2)) if only in (None, x[0])]}
     m["screens"] = [{"key": layout, "widgets": [{"key": k, "title": False} for k in widgets]}]
     return m
 
 
-UNITS = {"m": 10, "V": 2}
+UNITS = {"ft": 14, "V": 2}
 CLOCK = {"n": 0}
 
 
@@ -145,7 +147,7 @@ try:
             if r.get("ok"): break
             missing = re.search(r"key '(\w+)' not found", str(r.get("error")))
             kind = re.search(r"type must be (\w+)", str(r.get("error")))
-            if missing: last = missing[1]; extra[last] = 0
+            if missing: last = missing[1]; extra[last] = {"ratio": 132}.get(last, 0)
             elif kind and last: extra[last] = {"boolean": False, "string": "", "array": [], "object": {}}.get(kind[1], 0)
             else: break
         note(name + " fields " + json.dumps(extra) + ": " + json.dumps(r)[:200])

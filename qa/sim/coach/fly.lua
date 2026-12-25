@@ -1,6 +1,6 @@
 -- DLG Coach on the FrSky simulator: flies made-up flights on a made-up model
 -- and takes pictures. run.py writes PART above this text and starts it.
---   SA down = launch button (Launch mode), SB down = Zoom, SC down = Landing
+--   stick 0 = launch button (Launch mode), stick 1 = Zoom, stick 2 = Landing
 local DIR = "/documents/"
 local alt = 0                                -- metres
 local function frames(seconds)
@@ -24,7 +24,8 @@ local function readings()
     return tostring(a and b) .. "/" .. tostring(c and d)
   end
   say("mode", v({ category = CATEGORY_FLIGHT, member = 0 }), "alt", v({ category = CATEGORY_TELEMETRY_SENSOR, name = "Altitude" }),
-      "launch", v({ category = CATEGORY_LOGIC_SWITCH, name = "MOM_LAUNCH" }))
+      "launch", v({ category = CATEGORY_LOGIC_SWITCH, name = "MOM_LAUNCH" }), "stick", v({ category = CATEGORY_ANALOG, member = 0 }),
+      "rx", v({ category = CATEGORY_TELEMETRY_SENSOR, name = "RxBatt" }))
 end
 local function memory(where)
   local t = {}
@@ -35,18 +36,17 @@ local function memory(where)
 end
 -- height and top in metres, seconds in the air; mid() runs at the top
 local function fly(height, top, seconds, mid)
-  alt = 0; simulator.setSwitch(0, 100); frames(2); readings()
-  simulator.setSwitch(1, 100); simulator.setSwitch(0, -100)
+  alt = 0; simulator.setAnalog(0, 100); frames(2); readings()
+  simulator.setAnalog(1, 100); simulator.setAnalog(0, 0)
   for i = 1, 10 do alt = height * i / 10; frames(0.2) end
-  simulator.setSwitch(1, -100); frames(5)
+  simulator.setAnalog(1, 0); frames(5)
   for i = 1, 10 do alt = height + (top - height) * i / 10; frames(seconds / 20) end
   readings()
   if mid then mid() end
   for i = 1, 10 do alt = top * (1 - i / 10); frames(seconds / 20) end
-  simulator.setSwitch(2, 100); frames(4); simulator.setSwitch(2, -100); frames(2)
+  simulator.setAnalog(2, 100); frames(4); simulator.setAnalog(2, 0); frames(2)
 end
-simulator.setSwitch(0, -100); simulator.setSwitch(1, -100); simulator.setSwitch(2, -100)
-simulator.setSwitch(3, -100); simulator.setSwitch(4, -100); simulator.setSwitch(5, -100)
+for i = 0, 2 do simulator.setAnalog(i, 0) end
 PARTS = {
   start = function() frames(40); memory("ready"); shot("1-question") end,
   pick = function() simulator.press("FS3"); frames(4); shot("2-nice-flight") end,

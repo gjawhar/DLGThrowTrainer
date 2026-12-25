@@ -281,6 +281,7 @@ scenario("settings never read the log", function()
     if HOST.mode() ~= m then HOST.requestSwitch(m); settle() end
     local opens, srcs = CNT.open, CNT.src
     local c = count(function() R.menu(WG)[#R.menu(WG)][2]() end)
+    check(FORM.focus and FORM.focus.text:find("Switch to", 1, true), m .. ": ENTER switches at once")
     check(CNT.open == opens and CNT.src == srcs, m .. ": opening settings reads no file and looks up no sensor")
     check(c < 8000, m .. ": settings page under 8k (" .. c .. ")")
     key(KEY_RTN_FIRST); tick(1)
@@ -295,7 +296,7 @@ scenario("every setting survives a restart", function()
   row("Minimum height").set(44); row("Comparison window").set(9); row("Bars").set(6)
   row("CHANGE switch").set(src()); row("RX voltage source").set(system.getSource({ name = "ADC2" }))
   tick(1); HOST.requestSwitch("nf"); settle(); press(4)
-  row("Height").set(450); row("Time").set(7); row("Alerts").set(0); row("Climb size").set(75); row("Landing needs").set(20)
+  row("Height").set(450); row("Time").set(7); row("Alerts").set(0); row("Climb size").set(75); row("Landing needs").set(20); tick(3)
   boot()
   local a, b = core("tt").S, core("nf").S
   check(a.cfg.floor == 44 and a.cfg.window == 9 and a.cfg.bars == 6, "Throw Trainer's")
@@ -318,7 +319,7 @@ scenario("erase only touches its own mode", function()
   HOST.requestSwitch("nf"); settle(); fly(100, 400, 40); press(4); row("Erase all").press()
   for _, b in ipairs(FORM.dialog.buttons) do if b.label:lower():find("erase") or b.label:lower():find("yes") then b.action() end end
   tick(3); settle()
-  check(lines(data("nf_flights.csv")) == 0 and #core("tt").S.launches == 1, "flights gone, throws kept (" .. lines(data("nf_flights.csv")) .. "," .. #core("tt").S.launches .. ")")
+  check(#core("nf").S.acc.order == 0 and data("nf_flights.csv"):sub(-10) == "#erase,,,\n" and #core("tt").S.launches == 1, "flights gone, throws kept (" .. #core("nf").S.acc.order .. "," .. #core("tt").S.launches .. ")")
 end)
 
 -- ---------------------------------------------------------------- model switch
@@ -439,6 +440,63 @@ scenario("short reads during the import", function()
   FS.fault = function(p, m) if p:find("NiceFlt/Files/flights") and m == "read" then n = n + 1; if n == 3 or n == 9 then return "short" end end end
   boot()
   check(allIn(), "a copy that came up short is made again")
+end)
+
+-- ---------------------------------------------------------------- the card misbehaving at power-up
+
+local function writes(p, m) return m == "w" or m == "a" or m == "writing" end
+scenario("the data folder can't be written for a moment", function()
+  oldFiles(); boot("nf"); fly(100, 400, 40); tick(3)
+  local bad = true
+  FS.fault = function(p, m) if bad and p:find("DLGCoach") and writes(p, m) then return m == "writing" and "write" or "open" end end
+  powerOn(); tick(3); bad = false; settle()
+  check(HOST.mode() == "nf" and #core("tt").S.launches > 100 and not saw("What should"), "three seconds: as if nothing had happened")
+end)
+
+scenario("the data folder can't be written for a minute", function()
+  oldFiles(); boot("nf"); fly(100, 400, 40); tick(3)
+  local flights, throws = lines(data("nf_flights.csv")), lines(data("tt_launches.csv"))
+  local bad = true
+  FS.fault = function(p, m) if bad and p:find("DLGCoach") and writes(p, m) then return m == "writing" and "write" or "open" end end
+  powerOn(); tick(20); fly(111, 410, 40); tick(5); paint()
+  check(saw("no writable") or core("nf").status() or core("tt").S.ioError, "the screen says so")
+  bad = false; tick(30); settle()
+  check(lines(data("nf_flights.csv")) == flights + 1 and data("nf_flights.csv"):find(",410,", 1, true), "the flight since then is saved once the folder is back (" .. lines(data("nf_flights.csv")) - flights .. ")")
+  check(lines(data("tt_launches.csv")) == throws + 1 and data("tt_launches.csv"):find(",111,", 1, true), "and the throw (" .. lines(data("tt_launches.csv")) - throws .. ")")
+  local f, t = core("nf").S.acc.order, #core("tt").S.launches
+  boot(); check(#core("tt").S.launches == t and #core("nf").S.acc.order == #f, "the same after a restart")
+end)
+
+scenario("a first start with no data folder brings the old files over when it is back", function()
+  oldFiles()
+  local bad = true
+  FS.fault = function(p, m) if bad and p:find("DLGCoach") and writes(p, m) then return m == "writing" and "write" or "open" end end
+  powerOn(); tick(15); fly(112, 420, 40)
+  bad = false; tick(30); settle()
+  check(lines(data("tt_launches.csv") or "") > 100 and lines(data("nf_flights.csv") or "") == 301, "all of it, and the flight since (" .. lines(data("nf_flights.csv")) .. ")")
+end)
+
+scenario("coach.csv can't be read", function()
+  oldFiles(); boot("nf"); HOST.setTheme(1); tick(3)
+  local bad = true
+  FS.fault = function(p, m) if bad and p:find("coach.csv", 1, true) and m == "r" then return "open" end end
+  powerOn(); tick(15); check(hostUp("stage") == "ready", "the app starts all the same")
+  local before = data("coach.csv")
+  bad = false; tick(8); settle()
+  check(HOST.theme() == 1 and data("coach.csv"):sub(1, #before) == before, "its settings come back when it reads again")
+  bad = true; powerOn(); tick(15); press(1); tick(2); bad = false; tick(8); settle()
+  check(HOST.mode() == "tt" and HOST.theme() == 1, "a mode picked meanwhile counts, the rest is as saved")
+  boot(); check(HOST.mode() == "tt" and HOST.theme() == 1, "and after a restart")
+end)
+
+scenario("old files that end in the middle of a line", function()
+  oldFiles()
+  local p = "/scripts/ThrowTrn/Files/launches.csv"
+  local _, n = FS.files[p]:gsub(",G7,", "")
+  FS.files[p] = FS.files[p] .. "1789999999,G7,9"
+  boot("tt"); fly(113, 420, 40); boot()
+  local L = core("tt").S.launches
+  check(#L == n + 1 and L[#L].h == 113, "the half line is passed over, the next throw is whole (" .. #L - n .. ")")
 end)
 
 print(string.format("DLG Coach: %d passed, %d failed", passed, failed))

@@ -40,35 +40,43 @@ function host.asksFirstTime() return not set.day end
 -- before it makes a sound or buzzes.
 function host.shows(mode) return (want or set.mode) == mode end
 
+-- coach.csv is a list of changes, "key,value", the last one counts, so saving
+-- only adds. `saved` is what the file says; a value the pilot chose while it
+-- couldn't be read differs from it and is kept.
+local SHARED = { "mode", "day", "units", "theme" }
 local setFiles                      -- coach.csv through files.lua, like every other file
-local setUnread = false             -- it couldn't be read: look again before writing over it
-
-local function takeSet(rows)
-  for _, r in ipairs(rows) do
-    local k, v = r[1], r[2]
-    if k == "mode" and MODES[v] then set.mode = v
-    elseif k == "day" then set.day = v
-    elseif k == "units" and (v == "ft" or v == "m") then set.units = v
-    elseif k == "theme" and tonumber(v) then set.theme = tonumber(v) end
-  end
-end
+local saved = { mode = set.mode }
+local setUnread = false             -- it couldn't be read yet
 
 local function saveSet()
   if not host.dir then return end
-  if setUnread then
-    local rows = setFiles.readRows("coach")
-    host.setRetryAt = os.time() + 5
-    if not rows then return end
-    local now = { mode = set.mode, day = set.day, units = set.units, theme = set.theme }
-    takeSet(rows)
-    for k, v in pairs(now) do set[k] = v end     -- what was chosen since counts
-    setUnread = false
+  for _, k in ipairs(SHARED) do
+    if set[k] ~= saved[k] then
+      saved[k] = set[k]
+      setFiles.appendRow("coach", { k, tostring(set[k]) })
+    end
   end
-  local rows = {}
-  for _, k in ipairs({ "mode", "day", "units", "theme" }) do
-    if set[k] then rows[#rows + 1] = { k, tostring(set[k]) } end
+end
+
+-- False (and why) when it can't be read.
+local function readSet()
+  host.setRetryAt = os.time() + 5
+  local rows, why = nil, "unsaved"
+  if setFiles.flush("coach") then rows, why = setFiles.readRows("coach") end
+  setUnread = not rows
+  if not rows then return false, why end
+  local file = {}
+  for _, r in ipairs(rows) do
+    local k, v = r[1], r[2]
+    if k == "mode" and MODES[v] or k == "day" or k == "units" and (v == "ft" or v == "m") then file[k] = v
+    elseif k == "theme" and tonumber(v) then file.theme = tonumber(v) end
   end
-  host.setRetryAt = not setFiles.rewrite("coach", rows) and os.time() + 5 or nil
+  for _, k in ipairs(SHARED) do
+    if set[k] == saved[k] and file[k] ~= nil then set[k] = file[k] end
+    saved[k] = file[k]
+  end
+  saveSet()
+  return true, why
 end
 
 local function today()
@@ -134,7 +142,12 @@ local function findFolder()
     local f = io.open(d .. "probe.tmp", "w")
     if f then
       f:write("x"); f:close()
-      if os.remove then pcall(os.remove, d .. "probe.tmp") end
+      if os.remove then
+        pcall(os.remove, d .. "probe.tmp")
+        -- does this firmware say when there simply is no such file? (files.lua)
+        local ok, none, err = pcall(io.open, d .. "none.tmp", "r")
+        host.errSays = ok and not none and type(err) == "string" and string.find(err, "No such file", 1, true) ~= nil
+      end
       return d
     end
   end
@@ -153,6 +166,7 @@ end
 -- One step per wakeup: each file is compiled in a tick of its own, and
 -- capture starts as soon as the cores are in, before any screen is.
 local tries = 0
+local late = false                  -- the folder was found after the app had started without it
 local function again() tries = tries + 1; host.retryAt = os.time() + 1 end
 local TRIES = 5                      -- seconds a card gets to answer before the app starts without it
 
@@ -164,19 +178,13 @@ local STEPS = {
   end,
   files = function()
     host.files = host.files or load("files.lua")
-    setFiles = setFiles or host.files({ dir = host.dir }, { bases = { "coach" }, noun = "settings",
-      who = function() return "" end, has = function() return false end, setStatus = function() end })
+    setFiles = host.files({ dir = host.dir, errSays = host.errSays }, { bases = { "coach" }, noun = "settings",
+      who = function() return "" end, setStatus = function() end, log = function(...) return host.log(...) end })
     if host.dir then
-      setFiles.recoverTmp()
-      local rows, why = setFiles.readRows("coach")
+      local ok, why = readSet()
       -- gone after the first run is odd, but costs no more than one question
       local odd = why == "missing" and tries < 2 and setFiles.fileInfo(host.dir .. "imported.csv")
-      if odd or not rows and tries < TRIES then
-        again()
-        return
-      end
-      setUnread = not rows
-      takeSet(rows or {})
+      if odd or not ok and tries < TRIES then again() return end
     end
     tries, stage = 0, "import"
   end,
@@ -190,8 +198,8 @@ local STEPS = {
     import = nil
     stage = "tt"
   end,
-  tt = function() tt = tt or load("tt_core.lua", host); tt.init(); stage = "nf" end,
-  nf = function() nf = nf or load("nf_core.lua", host); nf.init(); stage = "settings" end,
+  tt = function() tt = tt or load("tt_core.lua", host); tt.init(); if late then tt.cardBack() end stage = "nf" end,
+  nf = function() nf = nf or load("nf_core.lua", host); nf.init(); if late then nf.cardBack() end late = false; stage = "settings" end,
   settings = function()
     settings = load("settings.lua", host)
     asking = set.day ~= today()
@@ -226,6 +234,7 @@ end
 local function answer(mode)
   asking, ask = false, nil
   set.day = today()
+  if setUnread then saved.mode = nil end          -- said out loud, whatever the file turns out to say
   if mode ~= set.mode then want = mode else want = nil; saveSet() end
   log("mode", MODES[mode])
   lcd.invalidate()
@@ -347,7 +356,15 @@ function host.wakeup(widget)
   pollFS()
   if stage ~= "ready" then return end
 
-  if host.setRetryAt and os.time() >= host.setRetryAt and not inFlight() then saveSet() end
+  if not inFlight() then
+    if not host.dir and os.time() >= (host.dirRetryAt or 0) then
+      host.dirRetryAt = os.time() + 5
+      host.dir = findFolder()
+      if host.dir then late, stage = true, "files" return end
+    end
+    if host.dir then setFiles.pollUnsaved() end
+    if setUnread and os.time() >= host.setRetryAt then readSet() end
+  end
   shareRxSensor()
   if asking and (tt.S.sessionLaunches > 0 or #tt.S.held > 0 or (nf.S.F and nf.S.F.maxAlt >= MIN_FLIGHT_FT)) then
     answer(set.mode)

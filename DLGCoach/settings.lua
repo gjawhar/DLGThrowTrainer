@@ -4,7 +4,7 @@
 
 local host = ...
 local settings = {}
-local onErase
+local onErase, focusSaid
 
 local function num(core, line, min, max, key, suffix, step)
   local f = form.addNumberField(line, nil, min, max,
@@ -98,7 +98,7 @@ function settings.build(eraseDialog)
   local u = host.units()
   local m = u == "m"
 
-  form.addTextButton(form.addLine("Mode: " .. host.name(mode)), nil, "Switch to " .. host.name(other),
+  local switch = form.addTextButton(form.addLine("Mode: " .. host.name(mode)), nil, "Switch to " .. host.name(other),
     function() host.requestSwitch(other) return true end)
 
   modeRows(core, mode, u, m)
@@ -130,6 +130,10 @@ function settings.build(eraseDialog)
   info("Glider", host.core("tt").S.name)
   info("Altitude sensor", host.core("tt").S.sensorUnit)
   info("Storage", host.dir or "unavailable")
+
+  -- CFG, then ENTER switches: without this the first ENTER only wakes the page up
+  local ok, err = pcall(function() switch:focus() end)
+  if not ok and not focusSaid then focusSaid = true; host.log("focus", tostring(err)) end
 end
 
 return settings

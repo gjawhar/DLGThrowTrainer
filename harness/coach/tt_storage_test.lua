@@ -1,7 +1,8 @@
 -- Storage faults: a file that can't be read or written at the wrong moment must
 -- never cost a saved throw, a glider's identity or another glider's settings.
--- Runs the real core.lua against real files in Files/, with faults injected
--- into io and os. Returns true when everything passed. Run by run.py.
+-- The app only ever adds to its files, so the first check everywhere is that
+-- what was there still is, byte for byte. Runs the real core.lua against real
+-- files in Files/, with faults injected into io and os. Returns true when everything passed. Run by run.py.
 
 local fails, passes = 0, 0
 local function check(ok, msg)
@@ -21,31 +22,36 @@ system = { getSource = function(q)
   return src(function() return -100 end) end }
 model = { id = function() return { 0, SIM.id } end, name = function() return SIM.name end }
 
-HOSTSTUB = { VERSION = "1.0.0", dir = "Files/", files = assert(loadfile("files.lua"))() }
-function HOSTSTUB.units() return "ft" end
-function HOSTSTUB.sensorUnit() end
-function HOSTSTUB.theme() return 2 end
-function HOSTSTUB.shows() return true end
 local now = 1790000000
 os.time = function() return now end
 
 -- ---------------------------------------------------------------- faults
 
+HOSTSTUB = { VERSION = "1.0.0", dir = "Files/", errSays = true, files = assert(loadfile("files.lua"))() }
+function HOSTSTUB.units() return "ft" end
+function HOSTSTUB.sensorUnit() end
+function HOSTSTUB.theme() return 2 end
+function HOSTSTUB.shows() return true end
+
 -- FAULT(op, path) -> true makes that one call fail. Ops: stat, r, a, w (open),
--- read, short (a read that ends early without an error), write, rename.
-local FAULT = function() return false end
-local ropen, rrename, rremove = io.open, os.rename, os.remove
+-- read, short (a read that ends early without an error), write, close.
+-- CUTAT = how much of a failing write lands: a number of bytes (from the end if
+-- negative), or a fraction. SOFT = it answers nil and a text, not an error.
+local NONE = function() return false end
+local FAULT, CUTAT, SOFT = NONE, 0.5, false
+local ropen, rremove = io.open, os.remove
 local function slurp(f)
   local h = ropen("Files/tt_" .. f, "rb"); if not h then return nil end
   local s = h:read("a"); h:close(); return s
 end
-local function put(f, s) local h = ropen("Files/tt_" .. f, "wb"); h:write(s); h:close() end
-local handles = 0
+local function put(f, s, mode) local h = ropen("Files/tt_" .. f, mode or "wb"); h:write(s); h:close() end
+local handles, wiped = 0, nil
 io.open = function(p, m)
   m = m or "r"
-  if FAULT(m, p) then return nil end
-  local h = ropen(p, m)
-  if not h then return nil end
+  if FAULT(m, p) then return nil, "Input/output error" end
+  if m == "w" and not p:find("probe.tmp", 1, true) and not p:find("diag.csv", 1, true) then wiped = p end
+  local h, err = ropen(p, m)
+  if not h then return nil, err end
   handles = handles + 1
   local short, shut = false, false
   return {
@@ -57,17 +63,23 @@ io.open = function(p, m)
       if s and FAULT("short", p) then short = true; return s:sub(1, #s // 2) end
       return s
     end,
-    write = function(_, s) if FAULT("write", p) then h:write(s:sub(1, #s // 2)); error("card full") end return h:write(s) end,
-    close = function() if not shut then shut = true; handles = handles - 1; h:close() end end,
+    write = function(_, s)
+      if not FAULT("write", p) then return h:write(s) end
+      local n = CUTAT % 1 ~= 0 and #s * CUTAT // 1 or CUTAT < 0 and math.max(0, #s + CUTAT) or CUTAT
+      h:write(s:sub(1, math.tointeger(n)))
+      if SOFT then return nil, "no space" end
+      error("card full")
+    end,
+    close = function()
+      if shut then return end
+      shut = true; handles = handles - 1; h:close()
+      if FAULT("close", p) then return nil, "Input/output error" end
+      return true
+    end,
   }
 end
-local realRemove = os.remove
-os.remove = function(p) if FAULT("remove", p) then return nil end return realRemove(p) end
-local RENAME = function(a, b)
-  if FAULT("rename", a) then return nil end
-  local h = ropen(b, "r"); if h then h:close(); return nil end      -- FAT: never over an existing file
-  return rrename(a, b)
-end
+os.remove = function(p) if FAULT("remove", p) then return nil end return rremove(p) end
+os.rename = function() error("the app never renames a file") end
 local function stat(p)
   if FAULT("stat", p) then return nil end
   local h = ropen(p, "rb"); if not h then return nil end
@@ -81,16 +93,18 @@ local function on(op, file, times)          -- fail op on file, `times` times (n
     return true
   end
 end
-
-os.rename = RENAME
+local function dead(o, p) return o ~= "remove" end                  -- the card is gone
+local function unreadable(file) return function(o, p) return (o == "r" or o == "stat") and p:find(file, 1, true) ~= nil end end
 
 -- ---------------------------------------------------------------- card
 
 local SIZE = 150                              -- saved throws per glider
+local LOGS = { "gliders.csv", "launches.csv", "events.csv", "config.csv" }
 local FILES = { "gliders.csv", "launches.csv", "events.csv", "config.csv", "diag.csv" }
+local start = {}                              -- the files as the card began
 local function card()
-  FAULT = function() return false end; handles = 0
-  for _, f in ipairs(FILES) do rremove("Files/tt_" .. f); rremove("Files/tt_" .. (f:gsub("csv", "tmp"))) end
+  FAULT, CUTAT, SOFT = NONE, 0.5, false; handles, wiped = 0, nil
+  for _, f in ipairs(FILES) do rremove("Files/tt_" .. f) end
   SIM.id, SIM.name, SIM.fm = 1, "Bull Nose", 0
   put("gliders.csv", "G1,0|1,Bull Nose\nG2,0|2,Whip Tail\n")
   local L, E = {}, {}
@@ -104,309 +118,272 @@ local function card()
   put("launches.csv", table.concat(L, "\n") .. "\n")
   put("events.csv", table.concat(E, "\n") .. "\n")
   put("config.csv", "G1,floor,40\nG2,floor,55\nG2,rxSensor,AN1\n")
+  for _, f in ipairs(LOGS) do start[f] = slurp(f) end
 end
-local function rows(f, gid)                 -- the file's rows for a glider (nil = all), as one string
-  local out = {}
-  for l in (slurp(f) or ""):gmatch("[^\n]+") do
-    if l:sub(1, 1) == "#" then            -- a comment, "# end"
-    elseif not gid or l:find("," .. gid .. ",", 1, true) or l:find("^" .. gid .. ",") then out[#out + 1] = l end
+-- nil, or which file no longer starts with what the card began with
+local function harmed()
+  if wiped then return "opened for writing: " .. wiped end
+  for _, f in ipairs(LOGS) do
+    if (slurp(f) or ""):sub(1, #start[f]) ~= start[f] then return f .. " changed" end
   end
-  return table.concat(out, "\n"), #out
 end
 local core
-local function run(n) for _ = 1, n or 30 do now = now + 1; core.wakeup() end end
+local function run(n) for _ = 1, n or 30 do now = now + 1; core.wakeup(); core.wakeup(); core.wakeup() end end
 local function boot(fault)
   core = assert(loadfile("tt_core.lua"))(HOSTSTUB)
   if fault then FAULT = fault end
   local ok, e = pcall(core.init); if not ok then print("init", e) end
 end
-local function bootOk() boot(); run() end
-local function count(f, gid) local _, n = rows(f, gid); return n end
+local function bootOk() FAULT = NONE; boot(); run() end
+local function plane(id) SIM.id, SIM.name = id, ({ "Bull Nose", "Whip Tail", "Storm Zen" })[id] end
+-- throws and marks as the app has them (power rows aside), as text
+local function log()
+  local t = {}
+  for _, r in ipairs(core.S.launches) do t[#t + 1] = r.ts .. ":" .. r.h .. "/" .. r.grp end
+  for _, e in ipairs(core.S.events) do if e.type ~= "power" then t[#t + 1] = e.type .. e.grp end end
+  return table.concat(t, " ")
+end
+local function last() local r = core.S.launches[#core.S.launches]; return r and r.h end
+local function n() return #core.S.launches end
+local function lines(f, text) local k = 0; for l in slurp(f):gmatch("[^\n]+") do if l:find(text, 1, true) then k = k + 1 end end return k end
 
 for _, withStat in ipairs({ true, false }) do
   os.stat = withStat and stat or nil
   print("\n-- storage faults, " .. (withStat and "with os.stat" or "firmware without os.stat"))
 
   card(); bootOk()
-  check(core.S.gid == "G1" and #core.S.launches == 150, "healthy card: glider and 150 throws")
+  check(core.S.gid == "G1" and n() == 150 and core.S.cfg.floor == 40, "healthy card: glider, settings and 150 throws")
 
-  -- 1. the reviewed fault: undo while launches.csv can't be read
-  for _, op in ipairs(withStat and { "r", "read", "short" } or { "r", "read" }) do
-    card(); bootOk(); core.recordLaunch(120, "ft")
-    local before = slurp("launches.csv")
-    FAULT = on(op, "launches.csv")
-    local r = core.undo()
-    FAULT = function() return false end
-    check(r == false and slurp("launches.csv") == before and #core.S.launches == 151
-      and core.status() == "can't read saved throws - nothing changed", "undo refused, nothing changed: " .. op)
-    check(core.undo() == true and count("launches.csv") == 300 and #core.S.launches == 150, "  and the next try removes it")
+  -- 1. everything that takes something out: in memory, and the same after a restart
+  core.recordLaunch(120, "ft"); core.recordLaunch(121, "ft"); core.undo()
+  check(last() == 120 and n() == 151, "undo a throw")
+  local was = log(); bootOk(); check(log() == was, "  still gone after a restart")
+  core.change(); check(core.change() == "cancelled", "MARK twice cancels it"); bootOk(); check(log() == was, "  still gone after a restart")
+  core.change(); core.recordLaunch(122, "ft"); core.recordLaunch(123, "ft"); core.undo(); core.undo(); core.undo()
+  check(log() == was, "undo two throws and the mark"); bootOk(); check(log() == was, "  still gone after a restart")
+  local g = core.currentGroup()
+  core.S.sessionEvents = 0; core.change(); core.recordLaunch(124, "ft")
+  core.S.sessionLaunches = 0; core.undo()
+  check(core.S.launches[n()].grp == g, "undo a mark with a throw under it: the throw joins the set before")
+  was = log(); bootOk(); check(log() == was, "  the same after a restart")
+  core.erase(); check(n() == 0 and #core.S.events == 0, "erase"); core.recordLaunch(99, "ft"); bootOk()
+  check(n() == 1 and last() == 99, "  still erased after a restart, the throw after it is there")
+  plane(2); run(); check(n() == 150 and core.S.cfg.floor == 55, "the other glider has all of its own")
+  check(not harmed(), "nothing that was on the card was touched " .. tostring(harmed() or ""))
+
+  -- 2. the reviewed fault: undo and the rest while the card is out of reach
+  for _, f in ipairs({ dead, on("r", "csv"), on("a", "csv"), on("write", "csv"), on("read", "csv"), on("short", "csv") }) do
+    card(); bootOk(); core.recordLaunch(120, "ft"); core.recordLaunch(121, "ft")
+    FAULT = f; core.undo(); core.change(); core.recordLaunch(122, "ft"); run(5)
+    FAULT = NONE; run(5)
+    local want = log(); bootOk()
+    check(n() == 152 and last() == 122 and log() == want and not harmed(), "undo, MARK and a throw with the card failing: all saved later")
   end
-  -- the same with the write failing: open, half way through, or the swap
-  for _, f in ipairs({ on("w", "launches"), on("write", "launches"), on("write", "launches", 1) }) do
-    card(); bootOk(); core.recordLaunch(120, "ft")
-    local before = slurp("launches.csv")
-    FAULT = f
-    local r = core.undo()
-    FAULT = function() return false end
-    check(r == false and slurp("launches.csv") == before and #core.S.launches == 151, "undo refused when the write fails")
-  end
-  card(); bootOk(); core.recordLaunch(120, "ft")
-  FAULT = on("rename", "launches")
-  check(core.undo() == true and count("launches.csv") == 300, "undo works where rename does not")
-  FAULT = function() return false end
 
-  -- 2. undo and cancel of a change
-  card(); bootOk(); core.change()
-  local ev = slurp("events.csv")
-  FAULT = on("r", "events.csv")
-  core.change()
-  check(slurp("events.csv") == ev and core.isArmed(), "cancelling a MARK refused, still armed")
-  core.undo()
-  check(slurp("events.csv") == ev and core.isArmed(), "removing it from Review Log refused too")
-  FAULT = function() return false end
-  check(core.change() == "cancelled" and not core.isArmed(), "and it cancels once the file reads")
-
-  -- 3. erase
-  for _, f in ipairs({ "launches.csv", "events.csv" }) do
-    card(); bootOk()
-    local l, e = slurp("launches.csv"), slurp("events.csv")
-    FAULT = on("r", f); core.erase(); FAULT = function() return false end
-    check(slurp("launches.csv") == l and slurp("events.csv") == e and #core.S.launches == 150, "erase refused: " .. f)
-  end
-  card(); bootOk()
-  local other = rows("launches.csv", "G2"); core.erase()
-  check(count("launches.csv", "G1") == 0 and rows("launches.csv", "G2") == other, "erase takes this glider only")
-
-  -- 4. the glider list unreadable at power-up
-  card(); local g0 = slurp("gliders.csv")
-  boot(on("r", "gliders.csv")); run(4)
-  check(core.S.gid == nil and #core.S.launches == 0 and core.loading(), "gliders.csv unreadable: no new glider, no sample throws")
+  -- 3. the glider list unreadable at power-up
+  card(); boot(unreadable("gliders.csv")); run(12)
+  check(core.S.gid == nil and n() == 0 and core.loading(), "gliders.csv unreadable: no new glider, no sample throws")
   local text, bad = core.status()
-  -- (without os.stat it can't be told from a missing file: "loading")
-  check(text == (withStat and "can't read saved throws - retrying" or "loading throw log") and (bad or not withStat), "and the screen says so")
-  check(core.recordLaunch(130, "ft") == "held" and (not withStat or core.status():find("(1 throw waiting)", 1, true)), "a throw meanwhile waits")
-  FAULT = function() return false end; run()
-  check(core.S.gid == "G1" and core.S.launches[#core.S.launches].h == 130 and #core.S.launches == 151
-    and count("launches.csv", "G1") == 151, "then the glider, its history and the throw are all there")
-  check(slurp("gliders.csv") == g0 and core.S.cfg.floor == 40 and core.status() == nil, "gliders.csv untouched, settings read, message gone")
+  check(text == "can't read saved throws - retrying" and bad, "  and the screen says so")
+  check(core.recordLaunch(130, "ft") == "held" and core.status():find("(1 throw waiting)", 1, true), "  a throw meanwhile waits")
+  check(core.undo() == false and core.status() == "can't read saved throws - nothing changed", "  undo refuses")
+  FAULT = NONE; run()
+  check(core.S.gid == "G1" and n() == 151 and last() == 130 and core.status() == nil, "  then the glider, its history and the throw are all there")
+  check(slurp("gliders.csv") == start["gliders.csv"] and core.S.cfg.floor == 40, "  gliders.csv untouched, settings read")
 
-  -- 5. the log unreadable at power-up
+  -- 4. the log unreadable at power-up
   for _, f in ipairs({ "launches.csv", "events.csv" }) do
-    card(); boot(on("r", f)); run(withStat and 60 or 3)
-    core.recordLaunch(130, "ft")
-    check(#core.S.launches == 0 and core.loading(), f .. " unreadable: still trying")
-    FAULT = function() return false end; run()
-    check(#core.S.launches == 151 and core.S.launches[151].grp >= 6, "  the throw lands in the set after the saved ones")
+    card(); boot(unreadable(f)); run(60); core.recordLaunch(130, "ft"); core.erase()
+    check(n() == 0 and core.loading() and core.logUnread(), f .. " unreadable: still trying after a minute")
+    FAULT = NONE; run()
+    check(n() == 151 and core.S.launches[151].grp >= 6, "  the throw lands in the set after the saved ones")
+    bootOk(); check(n() == 151 and not harmed(), "  and is saved")
+  end
+
+  -- 5. the whole card gone at power-up, for any time
+  for _, sec in ipairs({ 1, 3, 7, 20 }) do
+    card(); boot(dead); run(sec); core.recordLaunch(130, "ft"); run(2); FAULT = NONE; run()
+    check(core.S.gid == "G1" and n() == 151 and lines("gliders.csv", "") == 2 and core.S.ioError == nil, "card gone for " .. sec .. " s at power-up: same glider, throw kept")
+    bootOk(); check(n() == 151 and last() == 130 and not harmed(), "  and saved")
+    -- it can't be read but can be written: a new glider must not come of it
+    card(); boot(function(o) return o == "stat" or o == "r" end); run(sec); core.recordLaunch(130, "ft"); FAULT = NONE; run()
+    check(core.S.gid == "G1" and n() == 151 and not core.S.launches[1].seed, "  the same when only reading fails")
   end
 
   -- 6. settings
-  card(); bootOk()
-  FAULT = on("r", "config.csv"); core.S.cfg.floor = 45; core.saveConfig()
-  check(slurp("config.csv"):find("G2,floor,55", 1, true), "a setting saved while config.csv is unreadable keeps the other glider's")
-  FAULT = function() return false end; run(3)
-  check(slurp("config.csv"):find("G1,floor,45", 1, true) and slurp("config.csv"):find("G2,rxSensor,AN1", 1, true), "  and is saved once it reads")
-  if withStat then
-    card(); boot(on("r", "config.csv")); run(3)
-    core.S.cfg.window = 33; core.saveConfig()
-    FAULT = function() return false end; run(3)
-    check(core.S.cfg.floor == 40 and core.S.cfg.window == 33 and slurp("config.csv"):find("G1,window,33", 1, true)
-      and slurp("config.csv"):find("G1,floor,40", 1, true), "settings unreadable at power-up: read later, the new one kept on top")
+  card(); bootOk(); core.S.cfg.window = 33; core.saveConfig(); core.S.cfg.floor = 25; core.saveConfig(); run(3); bootOk()
+  check(core.S.cfg.window == 33 and core.S.cfg.floor == 25, "settings saved, one of them back to the default")
+  card(); bootOk(); for i = 1, 60 do core.S.cfg.window = i; core.saveConfig() end; run(3); bootOk()
+  check(core.S.cfg.window == 60 and lines("config.csv", "window") <= 2, "turning a number writes it at most every two seconds")
+  card(); boot(unreadable("config.csv")); run(8)
+  core.S.cfg.window = 33; core.saveConfig()
+  check(core.status() == "can't read saved settings - retrying", "settings unreadable at power-up: the screen says so")
+  FAULT = NONE; run(5)
+  check(core.S.cfg.floor == 40 and core.S.cfg.window == 33 and core.status() == nil, "  read later, the one changed meanwhile kept")
+  bootOk(); check(core.S.cfg.floor == 40 and core.S.cfg.window == 33, "  and saved")
+  card(); boot(unreadable("gliders.csv")); run(4); core.S.cfg.window = 44; core.saveConfig(); FAULT = NONE; run(); bootOk()
+  check(core.S.cfg.window == 44 and core.S.cfg.floor == 40, "a setting changed before the glider is known is kept too")
+  card(); put("config.csv", "G1,floor,10\n"); start["config.csv"] = "G1,floor,10\n"; boot(unreadable("config.csv")); run(8)
+  check(core.recordLaunch(20, "ft") == "held", "a low throw waits for this plane's own minimum")
+  FAULT = NONE; run(); check(last() == 20, "  and is recorded")
+  card(); bootOk(); FAULT = dead; core.S.cfg.window = 44; core.saveConfig(); plane(2); run(3); core.S.cfg.window = 55; core.saveConfig()
+  FAULT = NONE; run(8); check(core.S.cfg.window == 55 and core.S.cfg.floor == 55, "settings of two planes, both saved late")
+  plane(1); run(); check(core.S.cfg.window == 44 and core.S.cfg.floor == 40, "  and the first one's")
+
+  -- 7. a line cut short anywhere, with the write failing in either way
+  local bad = {}
+  for _, soft in ipairs({ false, true }) do
+    for cut = 0, 45 do
+      card(); bootOk(); local was = n()
+      CUTAT, SOFT = cut, soft; FAULT = on("write", "launches.csv", 1)
+      core.recordLaunch(133, "ft"); run(3)
+      core.recordLaunch(144, "ft"); core.undo()
+      local want = log(); bootOk()
+      if log() ~= want or n() ~= was + 1 or last() ~= 133 or harmed() then bad[#bad + 1] = cut .. (soft and "s" or "") end
+      -- the same with the power going at that moment, then another session
+      card(); bootOk(); CUTAT, SOFT = cut, soft; FAULT = on("write", "launches.csv"); core.recordLaunch(133, "ft")
+      bootOk(); local ghost = n() == 151 and last() ~= 133
+      core.recordLaunch(155, "ft"); bootOk()
+      if ghost or last() ~= 155 or n() > 152 or core.S.launches[150].h ~= 230 or harmed() then bad[#bad + 1] = "off" .. cut end
+    end
   end
+  check(#bad == 0, "a throw's line cut short at any byte: saved once, no ghost throw " .. table.concat(bad, " "))
+  card(); bootOk(); FAULT = on("close", "launches.csv", 1); core.recordLaunch(133, "ft"); run(3); bootOk()
+  check(n() == 151, "a save that worked but reported an error counts once")
+  card(); put("launches.csv", (start["launches.csv"]:sub(1, -2))); start["launches.csv"] = start["launches.csv"]:sub(1, -2)
+  bootOk(); check(n() == 150, "a file edited on a computer, no newline at its end"); plane(2); run(); core.recordLaunch(133, "ft"); bootOk()
+  check(n() == 151 and core.S.launches[150].h == 230 and not harmed(), "  loses nothing when a throw is added")
 
-  -- 7. a rewrite cut off by power-off, before and after the old file went
-  card(); put("launches.tmp", "half a li"); bootOk()
-  check(#core.S.launches == 150 and slurp("launches.tmp") == nil, "a half-written .tmp is dropped")
-  card(); local whole = slurp("launches.csv"); rremove("Files/launches.csv"); put("launches.tmp", whole .. "# end\n"); bootOk()
-  check(#core.S.launches == 150 and rows("launches.csv") .. "\n" == whole, "a finished .tmp with the old file gone is put back")
+  -- 8. what the pilot is told
+  card(); bootOk(); FAULT = on("a", "launches.csv"); core.recordLaunch(433, "ft"); run(5)
+  local text, bad = core.status()
+  check(text == "can't save throws - retrying" and bad, "a throw that can't be saved: the screen says so")
+  FAULT = NONE; run(3); check(core.status() == nil and lines("launches.csv", ",433,") == 1, "  and stops once it is saved")
+  FAULT = on("a", "config.csv"); core.S.cfg.window = 9; core.saveConfig(); run(5)
+  check(core.status() == "can't save settings - retrying", "the same for a setting"); FAULT = NONE; run(3); check(core.status() == nil, "  and stops")
 
-  -- 8. a throw whose own save failed: undo must not take an older one
-  card(); bootOk(); FAULT = on("a", "launches.csv"); core.recordLaunch(133, "ft"); FAULT = function() return false end
-  core.undo()
-  check(count("launches.csv", "G1") == 150 and #core.S.launches == 150, "undo of a throw that never reached the card removes no other")
+  -- 9. fresh card, a second plane, sample throws, a renamed plane
+  card(); for _, f in ipairs(FILES) do rremove("Files/tt_" .. f); start[f] = "" end
+  boot(); run(6)
+  check(core.S.gid and n() == 10 and core.S.launches[1].seed and lines("gliders.csv", "") == 1, "a fresh install still starts within seconds, with samples")
+  core.recordLaunch(101, "ft"); check(n() == 1 and #core.S.events <= 1, "  the first real throw clears them")
+  bootOk(); check(n() == 1 and last() == 101, "  for good")
+  card(); plane(3); bootOk()
+  check(core.S.gid ~= "G1" and core.S.gid ~= "G2" and lines("gliders.csv", "") == 3 and not harmed(), "a new plane is added beside the others")
+  plane(1); run(); check(n() == 150, "  and they keep theirs"); plane(3); run(); check(n() == 10 and core.status() == nil, "  and it keeps its samples")
+  card(); SIM.name = "Bull Nose 2"; bootOk(); bootOk()
+  check(core.S.gid == "G1" and n() == 150 and lines("gliders.csv", "") == 3 and lines("gliders.csv", "Bull Nose 2") == 1, "a renamed plane keeps its history")
 
-  -- 9. fresh card, and a second plane
-  card(); for _, f in ipairs(FILES) do rremove("Files/tt_" .. f) end
-  boot(); run(9)
-  check(core.S.gid and #core.S.launches == 10 and core.S.launches[1].seed, "a fresh install still starts within seconds, with samples")
-  core.recordLaunch(101, "ft")
-  check(#core.S.launches == 1 and count("launches.csv") == 1, "and the first real throw clears them")
-  card(); SIM.id, SIM.name = 3, "Storm Zen"; bootOk()
-  check(count("gliders.csv") == 3 and count("launches.csv", "G1") == 150, "a new plane is added beside the others")
-
-  -- 10. a throw held on one plane stays with it across a model switch
-  card(); boot(on("r", "gliders.csv")); run(2); core.recordLaunch(140, "ft")
-  FAULT = function() return false end; SIM.id, SIM.name = 2, "Whip Tail"; run()
-  check(core.S.gid == "G2" and #core.S.launches == 150 and #core.S.held == 1, "held throw is not given to the other plane")
-  SIM.id, SIM.name = 1, "Bull Nose"; run()
-  check(#core.S.launches == 151 and count("launches.csv", "G1") == 151, "and is saved when its own plane is back")
+  -- 10. a throw held on one plane stays with it; one waiting when MARK is pressed comes first
+  card(); boot(unreadable("gliders.csv")); run(2); core.recordLaunch(140, "ft"); FAULT = NONE; plane(2); run()
+  check(core.S.gid == "G2" and n() == 150 and #core.S.held == 1, "held throw is not given to the other plane")
+  plane(1); run(); check(n() == 151, "  and is saved when its own plane is back")
+  card(); boot(unreadable("launches.csv")); run(5); core.recordLaunch(141, "ft"); FAULT = NONE; now = now + 1; core.change()
+  check(core.isArmed() and core.S.events[#core.S.events].grp > core.S.launches[n()].grp and last() == 141, "MARK right after the card is back: the waiting throw goes in the set before it")
   check(handles == 0, "no file handle left open (" .. handles .. ")")
 
-  -- 11. random use with random faults: G2 is never touched, and G1 only ever
-  -- loses what was undone (its throws are numbered, so any loss shows)
+  -- 11. random use with random faults, cuts and power-offs. Healthy again, the
+  -- card must hold exactly what the app shows, and nothing old may be touched.
   local bad = {}
-  for seed = 1, 60 do
+  for seed = 1, 150 do
     card(); math.randomseed(seed)
-    local g2 = { rows("launches.csv", "G2"), rows("events.csv", "G2"), rows("config.csv", "G2") }
-    local old = rows("launches.csv", "G1")
-    local rate = 0
-    local ops = withStat and { r = 1, a = 1, w = 1, read = 1, short = 1, write = 1, stat = 1 } or { a = 1, w = 1, read = 1, write = 1 }
-    local fault = function(o, p) return ops[o] and not p:find("probe", 1, true) and not p:find("diag", 1, true) and math.random() < rate end
-    for _ = 1, 3 do
-      rate = 0.3; boot(fault)
-      for _ = 1, 40 do
-        now = now + 1; core.wakeup()
-        local k = math.random(12)
-        if k == 1 then core.recordLaunch(300 + math.random(99), "ft")
-        elseif k == 2 then core.undo()
-        elseif k == 3 then core.change()
-        elseif k == 4 then core.S.cfg.window = math.random(3, 99); core.saveConfig() end
-      end
+    local rate, off = 0, 0
+    local function fault(o, p)
+      if p:find("probe", 1, true) or p:find("none.tmp", 1, true) then return false end
+      if o == "short" and not withStat then return false end          -- can't be noticed there
+      CUTAT, SOFT = math.random(0, 60), math.random() < 0.5
+      return math.random() < rate
     end
-    rate = 0; bootOk()
-    local mine = rows("launches.csv", "G1")
-    if rows("launches.csv", "G2") ~= g2[1] or rows("events.csv", "G2") ~= g2[2] or rows("config.csv", "G2") ~= g2[3]
-      or mine:gsub(",%d+,ok,", ",ok,"):sub(1, #old:gsub(",%d+,ok,", ",ok,")) ~= old:gsub(",%d+,ok,", ",ok,")
-      or core.S.gid ~= "G1" or count("gliders.csv") < 2 then bad[#bad + 1] = seed end
+    for part = 1, 3 do
+      boot(fault); rate = ({ 0.05, 0.3, 0.7 })[math.random(3)]
+      for _ = 1, 50 do
+        now = now + 1; core.wakeup()
+        local k = math.random(26)
+        if k <= 3 then core.recordLaunch(300 + math.random(99), "ft")
+        elseif k <= 5 then core.undo()
+        elseif k <= 7 then core.change()
+        elseif k == 8 then core.S.cfg.window = math.random(3, 99); core.saveConfig()
+        elseif k == 9 then plane(math.random(2))
+        elseif k == 10 and math.random(5) == 1 then core.erase() end
+      end
+      if math.random(2) == 1 then rate = 0; run() end                 -- a healthy end, or the power goes
+    end
+    rate = 0; run()
+    local want, gid, win = log(), core.S.gid, core.S.cfg.window
+    bootOk()
+    local why = harmed() or log() ~= want and "log differs" or core.S.gid ~= gid and "glider" or core.S.cfg.window ~= win and "setting"
+       or #core.S.held > 0 and "held" or core.status()
+    if why then bad[#bad + 1] = seed .. " " .. why end
   end
-  check(#bad == 0, "60 random runs with 30% of file calls failing lose nothing (" .. table.concat(bad, " ") .. ")")
-end
-
--- ---------------------------------------------------------------- the tester's cases (2026-12-25)
-
-os.stat = stat
-print("\n-- cases found by the separate tester")
-do
-  -- (the folder check at power-up is host.lua's: coach_test.lua)
-  -- every file out of sight at power-up is not "a fresh card"
-  card(); boot(function(o, p) return (o == "stat" or o == "r") and not p:find("probe") end); run(1)
-  FAULT = function() return false end; run()
-  check(core.S.gid == "G1" and count("gliders.csv") == 2, "all files unseen at power-up: no new glider")
-  -- a throw whose save fails is saved later, and says so until then
-  card(); bootOk(); FAULT = on("a", "launches.csv"); core.recordLaunch(133, "ft"); run(5)
-  check(core.S.ioError == "append launches", "a throw that can't be saved keeps the storage warning up")
-  FAULT = function() return false end; run(3)
-  check(count("launches.csv", "G1") == 151 and core.S.ioError == nil, "  and is saved once the card works")
-  -- a card that is full: write answers nil and a text, half the row lands
-  card(); bootOk(); local ro = io.open; local full = true
-  io.open = function(p, m)
-    local h = ro(p, m)
-    if not h or not (m == "a" or m == "w") then return h end
-    return { read = h.read, close = h.close, write = function(f, t)
-      if full then h.write(f, t:sub(1, 9)) return nil, "no space" end
-      return h.write(f, t) end }
-  end
-  os.stat = nil; local whole = slurp("launches.csv")
-  core.recordLaunch(134, "ft"); core.undo(); core.erase()
-  check(slurp("launches.csv"):sub(1, #whole) == whole, "full card: undo and erase leave the file alone")
-  full = false; run(3); io.open = ro; os.stat = stat; bootOk()
-  check(core.S.launches[#core.S.launches].h == 134 and count("events.csv", "G2") == 5, "  and the throw is saved when there is room")
-  -- the last line cut short by a power-off
-  card(); local h = ropen("Files/tt_launches.csv", "ab"); h:write("1790000008,G1"); h:close(); bootOk()
-  core.recordLaunch(135, "ft"); bootOk()
-  check(core.S.launches[#core.S.launches].h == 135, "a row after a cut-off line is not glued to it")
-  -- an error in the trouble log costs nothing
-  card(); boot(on("r", "launches.csv")); run(4)
-  for i = 1, 3 do core.recordLaunch(140 + i, "ft") end
-  FAULT = function(o, p) if p:find("diag", 1, true) then error("diag") end return false end; run()
-  check(#core.S.launches == 153 and not core.logUnread(), "diag.csv failing: waiting throws all recorded, warning gone")
-  FAULT = function() return false end; bootOk(); check(#core.S.launches == 153, "  and saved")
-  -- clearing samples never takes a real throw
-  card(); bootOk(); core.S.launches = {}; core.touch(); core.seedDemo(); core.recordLaunch(150, "ft")
-  check(count("launches.csv", "G1") == 151 and not slurp("launches.csv"):find(",ok,1\n"), "clearing samples keeps real throws")
-  -- erase: both files or neither
-  card(); bootOk(); local l, e = slurp("launches.csv"), slurp("events.csv")
-  FAULT = on("w", "events"); core.erase(); FAULT = function() return false end; bootOk()
-  check(slurp("launches.csv") == l and rows("events.csv", "G2") ~= "" and count("launches.csv", "G1") == 150, "erase with one file unwritable takes neither")
-  -- settings: too low for the default minimum, fine for this plane's own
-  card(); put("config.csv", "G1,floor,10\n"); boot(on("r", "config.csv")); run(8)
-  check(core.recordLaunch(20, "ft") == "held", "settings unreadable: a low throw waits for this plane's minimum")
-  FAULT = function() return false end; run(); check(count("launches.csv", "G1") == 151, "  and is recorded")
-  card(); bootOk(); FAULT = on("w", "config"); core.S.cfg.window = 44; core.saveConfig()
-  SIM.id, SIM.name = 2, "Whip Tail"; run(3); core.S.cfg.window = 55; core.saveConfig(); FAULT = function() return false end; run(5)
-  check(slurp("config.csv"):find("G1,window,44", 1, true) and slurp("config.csv"):find("G2,window,55", 1, true), "settings of two planes, both saved late")
+  check(#bad == 0, "150 random runs with failing calls and power-offs: the card holds what the screen shows (" .. table.concat(bad, ", "):sub(1, 300) .. ")")
 end
 
 -- ---------------------------------------------------------------- every single call
 
 -- One session: power-up, throws, undo, MARK and its removal, a setting, a plane
--- change and back, erase of the other plane's log. FAULT sees every file call,
--- so call number n can be made to fail, or be the last before the power goes.
-os.stat = stat
-print("\n-- one fault at every file call, and power-off at every file call")
+-- change and back. FAULT sees every file call, so call number n can be made to
+-- fail, or be the last before the power goes.
 SIZE = 25                                    -- the sweeps restart hundreds of times
-local THROWS = { 301, 302, 303, 304, 305 }
 local function session()
   boot(FAULT); run(9)
   core.recordLaunch(301, "ft"); run(2)
   core.recordLaunch(399, "ft"); run(1)
-  for _ = 1, 4 do if core.undo() ~= false then break end run(1) end
+  for _ = 1, 40 do if core.undo() ~= false then break end run(1) end
   run(1); core.recordLaunch(302, "ft"); run(2)
   core.change(); run(1); core.recordLaunch(303, "ft"); run(1)
-  core.S.cfg.window = 33; core.saveConfig(); run(2)
-  SIM.id, SIM.name = 2, "Whip Tail"; run(9)
-  SIM.id, SIM.name = 1, "Bull Nose"; run(9)
+  core.S.cfg.window = 33; core.saveConfig(); run(3)
+  plane(2); run(9); plane(1); run(9)
   core.recordLaunch(304, "ft"); run(1); core.recordLaunch(305, "ft"); run(3)
 end
-local function heights(gid)
-  local h = {}
-  for l in rows("launches.csv", gid):gmatch("[^\n]+") do
-    local f = {}; for x in (l .. ","):gmatch("([^,]*),") do f[#f + 1] = x end
-    h[#h + 1] = f[3]
+-- after a healthy restart: the old throws, then the new ones, nothing else
+local function intact(all, noCfg)
+  plane(1); bootOk()
+  if core.S.gid ~= "G1" then return "glider " .. tostring(core.S.gid) end
+  local why, h = harmed(), {}
+  if why then return why end
+  for i, r in ipairs(core.S.launches) do
+    if i <= SIZE then if r.h ~= 80 + i then return "old throw " .. i end else h[#h + 1] = r.h end
   end
-  return table.concat(h, " ")
-end
--- what must be true after a healthy restart; new = the session's throws too
-local function intact(new)
-  SIM.id, SIM.name = 1, "Bull Nose"
-  FAULT = function() return false end
-  bootOk()
-  local old = {}; for i = 1, SIZE do old[i] = 80 + i end
-  local h1, want = heights("G1"), table.concat(old, " ")
-  local why
-  if core.S.gid ~= "G1" or #core.S.launches < SIZE then why = "G1 not loaded: " .. tostring(core.S.gid) .. " " .. #core.S.launches
-  elseif h1:sub(1, #want) ~= want then why = "G1's saved throws changed"
-  elseif heights("G2") ~= want then why = "G2's throws changed"
-  elseif count("gliders.csv") ~= 2 then why = "gliders " .. slurp("gliders.csv")
-  elseif not slurp("config.csv"):find("G1,floor,40", 1, true) or not slurp("config.csv"):find("G2,rxSensor,AN1", 1, true) then why = "settings " .. slurp("config.csv")
-  elseif count("events.csv", "G2") ~= 5 + (new and 0 or 0) then why = "G2's marks"
-  elseif new then
-    for _, t in ipairs(THROWS) do if not h1:find(" " .. t, 1, true) then why = "throw " .. t .. " lost" end end
-    if not slurp("config.csv"):find("G1,window,33", 1, true) then why = "setting lost" end
+  local new = table.concat(h, " ")
+  if n() < SIZE then return "only " .. n() .. " throws" end
+  if all then
+    if new ~= "301 302 303 304 305" then return "new throws: " .. new end
+    if not noCfg and core.S.cfg.window ~= 33 or core.S.cfg.floor ~= 40 then return "settings" end
+  else
+    local ok = false                          -- as far as it got
+    for _, t in ipairs({ "", "301", "301 399", "301 302", "301 302 303", "301 302 303 304", "301 302 303 304 305" }) do ok = ok or t == new end
+    if not ok then return "new throws: " .. new end
   end
-  return why
 end
-for _, mode in ipairs({ "normal", "no rename", "rename refuses" }) do
+for _, withStat in ipairs({ true, false }) do
+  os.stat = withStat and stat or nil
+  print("\n-- one fault at every file call, and power-off at every file call, " .. (withStat and "with" or "without") .. " os.stat")
   local calls = 0
-  local function setup()
-    os.rename = RENAME
-    card()
-    if mode == "no rename" then os.rename = nil elseif mode == "rename refuses" then os.rename = function() return nil end end
-  end
-  setup(); FAULT = function() calls = calls + 1 return false end
-  session()
-  check(intact(true) == nil, mode .. ": healthy session keeps everything (" .. calls .. " file calls) " .. tostring(intact(true) or ""))
-  for _, width in ipairs({ 1, 2, 3 }) do
+  local function real(o) return withStat or o ~= "short" end
+  card(); FAULT = function(o) if real(o) then calls = calls + 1 end return false end
+  session(); local why = intact(true)
+  check(not why, "healthy session keeps everything (" .. calls .. " file calls) " .. tostring(why or ""))
+  for _, width in ipairs({ 1, 2, 3, 8, 40 }) do
     local bad = {}
     for at = 1, calls do
-      setup(); local n = 0
-      FAULT = function() n = n + 1 return n >= at and n < at + width end
-      local ok, e = pcall(session)
-      local why = ok and intact(true) or not ok and "error " .. tostring(e)
+      card(); local k = 0; CUTAT = at % 50
+      FAULT = function(o) if not real(o) then return false end k = k + 1 return k >= at and k < at + width end
+      local ok, e = pcall(session); run(30)
+      local why = not ok and "error " .. tostring(e) or intact(true, width == 40)      -- a setting may go with half a minute of no card at all
       if why then bad[#bad + 1] = at .. ": " .. why end
     end
-    check(#bad == 0, string.format("%s: %d failed call(s) in a row, anywhere, cost nothing (%d) %s", mode, width, #bad, table.concat(bad, "; "):sub(1, 400)))
+    check(#bad == 0, string.format("%d failed call(s) in a row, anywhere, cost nothing (%d) %s", width, #bad, table.concat(bad, "; "):sub(1, 400)))
   end
   local bad = {}
   for at = 1, calls do
-    setup(); local n = 0
-    FAULT = function() n = n + 1 if n >= at then error("power off") end return false end
+    card(); local k = 0; CUTAT = at % 50
+    FAULT = function(o) if not real(o) then return false end k = k + 1 if k > at then error("power off") end return k == at end
     pcall(session)
     local why = intact(false)
     if why then bad[#bad + 1] = at .. ": " .. why end
   end
-  check(#bad == 0, string.format("%s: power off at any file call keeps every saved throw (%d) %s", mode, #bad, table.concat(bad, "; "):sub(1, 400)))
+  check(#bad == 0, string.format("power off at any file call keeps every saved throw (%d) %s", #bad, table.concat(bad, "; "):sub(1, 400)))
 end
-os.rename = RENAME
 
 print(string.format("\nstorage: %d ok, %d failed", passes, fails))
 for _, f in ipairs(FILES) do rremove("Files/tt_" .. f) end

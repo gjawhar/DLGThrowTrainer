@@ -160,7 +160,30 @@ local function fly(way, brake, hook)
   end
   if brake ~= false then SIM.fm = 4; sec(4); SIM.fm = 0; tick() end
 end
-local function rows(base) return core.readRows(base) end
+-- What counts: "#erase" and "#samples" are lines of their own, nothing is rewritten.
+local function rows(base)
+  local out = {}
+  local h = io.open("Files/nf_" .. base .. ".csv", "r")
+  local text = ""
+  while h do
+    local chunk = h:read(4096)
+    text = text .. (chunk or "")
+    if not chunk or #chunk < 4096 then h:close() h = nil end
+  end
+  for l in text:gmatch("[^\n]+") do
+    if l:sub(1, 6) == "#erase" then out = {}
+    elseif l:sub(1, 8) == "#samples" then
+      local kept = {}
+      for _, r in ipairs(out) do if r[#r] ~= "1" then kept[#kept + 1] = r end end
+      out = kept
+    else
+      local r = {}
+      for f in (l .. ","):gmatch("([^,]*),") do r[#r + 1] = f end
+      out[#out + 1] = r
+    end
+  end
+  return out
+end
 -- core.init only STARTS the log load; wakeup finishes it a slice at a time
 local function boot()
   core.init()
@@ -914,7 +937,7 @@ do
   for _, b in ipairs(core.S.acc.order) do m3 = m3 + b.throws end
   check(midLoad and m3 == 3001 and open == 0, "a flight landed mid-load is counted after it (" .. tostring(midLoad) .. ", " .. m3 .. ")")
 
-  -- past 5500 flights the file is cut back to the newest 5000 after the load
+  -- no cap: every flight ever logged stays and counts
   f = realOpen("Files/nf_flights.csv", "w")
   for i = 1, 5600 do f:write(string.format("%d,Bull Nose,ft,150,300,300,0,0,0,0,,,\n", tBase - 600000 + i * 60)) end
   f:close()
@@ -924,7 +947,7 @@ do
   for _ in pairs(rows("flights")) do left = left + 1 end
   local m = 0
   for _, b in ipairs(core.S.acc.order) do m = m + b.throws end
-  check(left == 5000 and m == 5000 and not core.loading(), "5600 flights are cut to the newest 5000, then reloaded (" .. left .. ", " .. m .. ")")
+  check(left == 5600 and m == 5600 and not core.loading(), "5600 flights: all kept, all counted (" .. left .. ", " .. m .. ")")
   f = realOpen("Files/nf_flights.csv", "w"); f:close()
   core.S.ready = false; core.init()
   loadAll()

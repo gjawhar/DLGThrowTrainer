@@ -128,15 +128,20 @@ end
 local function sharedSettings(set)
   for _, j in ipairs(list) do
     if j.base == "config" and j.ok then
+      -- each is a list of changes (or one row per setting): the last one counts
+      local units, theme, rest = nil, nil, ""
       local f = io.open(target(j), "r")
-      local text = f and f:read(CHUNK) or ""
-      if f then f:close() end
-      if j.mode == "nf" then
-        local u = string.match(text, "%*,units,(%a+)")
-        if u == "ft" or u == "m" then set.units = u end
+      while f do
+        local chunk = f:read(CHUNK)
+        for l in string.gmatch(rest .. (chunk or ""), "([^\r\n]*)\r?\n") do
+          units = string.match(l, "^%*,units,(%a+)") or units
+          theme = tonumber(string.match(l, "^[^#][^,]*,theme,(%d)")) or theme
+        end
+        rest = string.match(rest .. (chunk or ""), "[^\n]*$")
+        if not chunk or #chunk < CHUNK then f:close() f = nil end
       end
-      local t = tonumber(string.match(text, ",theme,(%d)"))
-      if t then set.theme = t end              -- Nice Flight! comes last and wins
+      if j.mode == "nf" and (units == "ft" or units == "m") then set.units = units end
+      if theme then set.theme = theme end      -- Nice Flight! comes last and wins
     end
   end
 end

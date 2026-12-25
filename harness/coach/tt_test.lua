@@ -470,31 +470,32 @@ check(sawText("RX 4.10V"), "plane A: RX source AN1, floor 40 saved")
 local gidA = core.S.gid
 model.id = function() return { 30, 61 } end   -- pilot switches models on the radio
 model.name = function() return "WHIP TAIL" end
-tick()
+tick(); tick()          -- lets go of one plane, finds the other
 check(core.S.gid ~= gidA, "switch: new glider bound in place (" .. tostring(core.S.gid) .. ")")
 check(core.S.cfg.floor ~= 40, "switch: plane B gets its own floor (" .. tostring(core.S.cfg.floor) .. "), not plane A's 40")
 check(core.rxSensorName() == "RxBatt" and sawText("RX 7.90V"), "switch: plane B RX source is its own default RxBatt (" .. core.rxSensorName() .. ")")
 check(diagHas("model", "WHIP TAIL"), "diag: model-switch row written")
 core.S.cfg.floor = 33; core.saveConfig()
 model.id = function() return idsA end; model.name = function() return "DLG V220X" end
-tick()
+tick(); tick()
 check(core.S.gid == gidA, "switch back: plane A identity restored")
 check(core.S.cfg.floor == 40 and core.rxSensorName() == "AN1" and sawText("RX 4.10V"), "switch back: plane A floor 40 + RX AN1 restored (floor=" .. tostring(core.S.cfg.floor) .. " rx=" .. core.rxSensorName() .. ")")
-model.id = function() return { 30, 61 } end; model.name = function() return "WHIP TAIL" end; tick()
+model.id = function() return { 30, 61 } end; model.name = function() return "WHIP TAIL" end; tick(); tick()
 check(core.S.cfg.floor == 33, "switch again: plane B remembers its own floor 33")
-model.id = function() return idsA end; model.name = function() return "DLG V220X" end; tick()
+model.id = function() return idsA end; model.name = function() return "DLG V220X" end; tick(); tick()
 core.setRxSensor(nil); core.S.cfg.floor = floorWas; core.saveConfig(); tick()
 
 print("\n-- model switch fires the template's callout pulse: ignored for 10 s, launch state dropped")
-model.id = function() return { 30, 61 } end; model.name = function() return "WHIP TAIL" end; tick()
+model.id = function() return { 30, 61 } end; model.name = function() return "WHIP TAIL" end; tick(); tick()
 local nB = #core.S.launches
 SIM.altPeak = 95; SIM.call = 100; tick(); SIM.call = -100; tick()
 check(#core.S.launches == nB and lastDiag()[3] == "ignored", "callout pulse right after a model switch is ignored (" .. tostring(lastDiag()[4]) .. ")")
 tOff = tOff + 11; tick()
-model.id = function() return idsA end; model.name = function() return "DLG V220X" end; tick()
+model.id = function() return idsA end; model.name = function() return "DLG V220X" end; tick(); tick()
 tOff = tOff + 11; tick()
 
 print("\n-- sensor reset after the launch button: wait for the first packet instead of refusing")
+while core.loading() do tick() end          -- a throw during a load would wait for it
 local nC = #core.S.launches
 SIM.fm = 2; tick(); SIM.fm = 3; tick(); SIM.fm = 0; SIM.altPeak = 80; SIM.altAge = -1; tick()
 tOff = tOff + 4; tick()
@@ -584,11 +585,10 @@ do
     if w > worst then worst = w end
     steps = steps + 1
   end
-  local fileEvents = 0
-  for _, r in ipairs(core.readRows("events")) do if r[2] == core.S.gid then fileEvents = fileEvents + 1 end end
-  check(not core.loading() and #core.S.launches == nThrows and #core.S.events == fileEvents,
-    "loaded in " .. steps .. " wakeups: every throw and event on file, the power-up event among them ("
-    .. #core.S.events .. "/" .. fileEvents .. ")")
+  nEvents = nEvents - 30 + 1                    -- without the empty groups put in above, with the power-up
+  check(not core.loading() and #core.S.launches == nThrows and #core.S.events == nEvents,
+    "loaded in " .. steps .. " wakeups: every throw and event, the power-up event among them ("
+    .. #core.S.events .. "/" .. nEvents .. ")")
   check(core.S.events[#core.S.events].type == "power", "the load ends with the power-up event")
   check(worst < 30000, "no load wakeup over 30k (" .. worst .. "; the last two each walk the log once)")
   -- a change made before the load is done finishes the load first, so it is never lost
