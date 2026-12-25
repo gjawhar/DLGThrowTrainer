@@ -888,6 +888,7 @@ do
   check(core.loading() and open <= 1 and core.logUnread() and #core.S.acc.order == 0,
     "a flights.csv read error part way loads no flights and keeps trying")
   check(sawText("can't read saved flights - retrying") and not sawText("no throws yet"), "and the screen says so")
+  check(not sawText("of 0 throws"), "and today's count is not shown as zero")
   fly({ { 0, 0 }, { 4, 170 }, { 40, 30 }, { 46, 3 } })
   check(sawText("(1 flight waiting)") and #core.S.held == 1, "a flight landed meanwhile waits")
   failPath = nil

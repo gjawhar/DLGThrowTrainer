@@ -414,6 +414,16 @@ scenario("an old file that can't be read", function()
   check(allIn(), "it carries on by itself once the file reads")
 end)
 
+scenario("an old file that looks missing beside the others", function()
+  oldFiles()
+  local bad = true
+  FS.fault = function(p) if bad and p:find("ThrowTrn/Files/launches") then return "open" end end
+  powerOn(); tick(12); paint()
+  check(saw("Can't read what Throw Trainer saved"), "is not taken for an empty history: " .. screenText())
+  bad = false; settle()
+  check(allIn(), "and comes in once the card answers")
+end)
+
 scenario("start without it", function()
   oldFiles()
   FS.fault = function(p, m) if p:find("ThrowTrn/Files/launches") and m ~= "stat" then return "open" end end

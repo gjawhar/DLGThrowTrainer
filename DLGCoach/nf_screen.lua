@@ -283,6 +283,7 @@ function screen.new(opts)
       { "Launch", last and core.fmtAlt(last.launch) or "--", u },
       { "Nice flights today", tostring(t.nice), string.format("of %d throw%s", t.throws, t.throws == 1 and "" or "s") },
     }
+    if core.logUnread() then cells[4][2], cells[4][3] = "--", nil end
     local lineH = fontH("std")
     -- two text lines under the numbers (best today, today's averages) plus
     -- the status line: reserve them so the big digits shrink, not the text

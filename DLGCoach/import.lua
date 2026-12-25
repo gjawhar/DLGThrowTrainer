@@ -16,6 +16,9 @@ local JOBS = {
   { app = "ThrowTrn", mode = "tt", bases = { "gliders", "config", "events", "launches" } },
   { app = "NiceFlt",  mode = "nf", bases = { "config", "badges", "flights" } },
 }
+-- An app that has saved anything has these too, so one that looks missing
+-- beside the others is a card that didn't answer.
+local ALWAYS = { gliders = true, launches = true, flights = true }
 local list, at = {}, 1
 for _, j in ipairs(JOBS) do
   for _, b in ipairs(j.bases) do list[#list + 1] = { app = j.app, mode = j.mode, base = b, tries = 0 } end
@@ -73,7 +76,9 @@ local function start(j)
   if not p then
     -- "missing" is believed when the look at the start of the import, a
     -- second or more ago, said so too
-    if j.seen then failed(j, "vanished") else done(j) end
+    local beside = false
+    for _, o in ipairs(list) do beside = beside or o.app == j.app and o.seen end
+    if j.seen or ALWAYS[j.base] and beside then failed(j, "missing") else done(j) end
     return
   end
   local from = io.open(p, "r")

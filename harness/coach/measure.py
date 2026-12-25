@@ -8,8 +8,9 @@ import os, sys
 from concurrent.futures import ProcessPoolExecutor
 import rig
 
-NF = sys.argv[1] if len(sys.argv) > 1 else os.path.join(rig.ROOT, "..", "niceflight", "NiceFlt")
-TT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(rig.ROOT, "ThrowTrn")
+args = [a for a in sys.argv[1:] if a[0] != "-"]
+NF = args[0] if args else os.path.join(rig.ROOT, "..", "niceflight", "NiceFlt")
+TT = args[1] if len(args) > 1 else os.path.join(rig.ROOT, "ThrowTrn")
 DATA = open(os.path.join(rig.HERE, "season.lua"), encoding="utf-8").read()
 
 LUA = r"""
