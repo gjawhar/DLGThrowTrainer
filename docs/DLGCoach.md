@@ -8,6 +8,10 @@ The approved mock-up is the spec; the two separate apps are not changed by it.
   the air, nor in a cell under 440x240.
 - **Switching later:** CFG (FS4 in both modes), first row. Asked for in the air it
   waits for the landing: nothing loads from the card in flight.
+- **A setup change is sensed, marked by the next throw, and greys the earlier bars.**
+  That is all: Throw Trainer's CHANGES page (revert, accept a baseline, adjust the
+  rudder offset) is not here (Gihad, 2026-12-25), and FS3 is empty. Old rows from it
+  still count and show in Review Log.
 - **Both modes always record.** `tt_core.lua` and `nf_core.lua` run all the time;
   only the screens and drawing of the mode in use are loaded.
 - **First start** copies what the two apps saved (`import.lua`). Their own files are
@@ -23,7 +27,7 @@ The approved mock-up is the spec; the two separate apps are not changed by it.
 | `host.lua` | loads the rest one file per wakeup; question, mode, units, theme, FS1-4 |
 | `import.lua`, `ask.lua` | first-start copy; the daily question (both let go after use) |
 | `files.lua` | every read and write of the card, one copy for both modes |
-| `tt_*.lua`, `nf_*.lua` | the two modes, from `ThrowTrn/` and the Nice Flight! repository |
+| `tt_*.lua`, `nf_*.lua` | the two modes, carried over from `ThrowTrn/` (2.1.5, a6f5998) and the Nice Flight! repository, edited here since |
 | `settings.lua` | the one settings page |
 
 Checks (`harness/coach/`, all in the "DLG Coach" workflow): `modes.py` (both apps' own
