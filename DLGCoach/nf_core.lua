@@ -1079,7 +1079,7 @@ local function bootLoadStep()
         startLoad("flights")
       else
         finishFlights(ld.st)
-        S.load = nil
+        S.load, S.loadedOnce = nil, true
         readWorked("flights")
         memRow()
       end
@@ -1095,6 +1095,7 @@ function core.loading() return S.load ~= nil end
 -- over from the card; the flights since then wait like any others.
 function core.cardBack()
   S.dir, S.ioError = resolveDir(), nil
+  S.loadedOnce = nil
   for i = 1, #S.loose do S.held[#S.held + 1] = S.loose[i] end
   S.loose, S.diagCount, S.cfgPending, S.hasSeed = {}, nil, S.model, false
   startLoad("card")
@@ -1659,6 +1660,11 @@ end
 -- ---------------------------------------------------------------- sample data
 
 function core.seedDemo()
+  if S.load and not S.loadedOnce then        -- how the files end isn't known yet
+    if S.readFail then return refuse() end
+    core.setStatus("still loading - try again in a moment")
+    return false
+  end
   local now, day = os.time(), 86400
   local u = S.cfg.units
   local function flight(ago, model, launch, max, dur, above, climbs, best, points, badges)
@@ -1690,6 +1696,11 @@ function core.seedDemo()
 end
 
 function core.erase()
+  if S.load and not S.loadedOnce then        -- how the files end isn't known yet
+    if S.readFail then return refuse() end
+    core.setStatus("still loading - try again in a moment")
+    return false
+  end
   if S.readFail then return refuse() end
   append("flights", "#erase,,,")
   append("badges", "#erase,,,")
