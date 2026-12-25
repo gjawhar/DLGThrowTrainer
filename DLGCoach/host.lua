@@ -1,0 +1,419 @@
+-- DLG Coach host: the part that is neither Throw Trainer nor Nice Flight!.
+-- It finds the data folder, brings over the two apps' files on the first run,
+-- loads the modules one a wakeup, keeps the settings both modes share, asks
+-- once a day which mode to show, and switches between them.
+--
+-- Both cores are always loaded and always running, so every throw and flight
+-- is recorded in both whatever is on screen. Only the mode in use has its
+-- drawing and screen code in memory; a switch lets go of the other one's.
+--
+-- Rule kept throughout: nothing is loaded from storage while the glider is
+-- flying (inFlight), so a switch or a unit change asked for in the air waits
+-- for the landing.
+
+local APP, BASE = ...
+local host = { KEY = APP.KEY, NAME = APP.NAME, VERSION = APP.VERSION }
+
+local MODES = { tt = "Throw Trainer", nf = "Nice Flight!" }
+host.MODES = MODES
+local MIN_FLIGHT_FT = 25            -- lower than this was a bench press, not a flight
+
+local tt, nf, settings, ask         -- modules that stay loaded (ask: only while asking)
+local draw, screen                  -- the mode in use
+local set = { mode = "tt" }         -- coach.csv: mode, day, units, theme
+local asking = false                -- the question of the day has no answer yet
+local want, wantUnits = nil, nil    -- asked for, waiting for the ground
+local gen = 0                       -- goes up with every mode loaded; apps follow it
+local stage = "folder"              -- what the next start-up wakeup does
+local import                        -- first-run copy in progress (import.lua)
+local faultText, lastPaintErr
+local rebuildForm = false
+
+-- ---------------------------------------------------------------- shared settings
+
+function host.units() return set.units or "ft" end
+function host.theme() return set.theme or 2 end
+function host.name(mode) return MODES[mode] end
+function host.mode() return set.mode end
+function host.asksFirstTime() return not set.day end
+-- Is this the mode the pilot is using, or has just asked for? Each core asks
+-- before it makes a sound or buzzes.
+function host.shows(mode) return (want or set.mode) == mode end
+
+local function saveSet()
+  if not host.dir then return end
+  local lines = ""
+  for _, k in ipairs({ "mode", "day", "units", "theme" }) do
+    if set[k] then lines = lines .. k .. "," .. tostring(set[k]) .. "\n" end
+  end
+  local p = host.dir .. "coach.csv"
+  local function write(to)
+    local f = io.open(to, "w")
+    if not f then return false end
+    local ok = pcall(function() f:write(lines) end)
+    pcall(function() f:close() end)
+    return ok
+  end
+  if os.rename and write(p .. ".tmp") then
+    if os.remove then pcall(os.remove, p) end
+    local ok, res = pcall(os.rename, p .. ".tmp", p)
+    if ok and res then return end
+  end
+  write(p)
+end
+
+-- Four short lines. Read as one chunk; nothing here is history, so a file that
+-- can't be read costs one extra question and the default units.
+local function readSet()
+  local f = io.open(host.dir .. "coach.csv", "r") or io.open(host.dir .. "coach.csv.tmp", "r")
+  if not f then return false end
+  local ok, text = pcall(function() return f:read(512) end)
+  pcall(function() f:close() end)
+  if not ok or type(text) ~= "string" then return false end
+  for k, v in string.gmatch(text, "(%w+),([^\r\n]+)") do
+    if k == "mode" and MODES[v] then set.mode = v
+    elseif k == "day" then set.day = v
+    elseif k == "units" and (v == "ft" or v == "m") then set.units = v
+    elseif k == "theme" and tonumber(v) then set.theme = tonumber(v) end
+  end
+  return true
+end
+
+local function today()
+  local ok, d = pcall(os.date, "%Y%m%d", os.time())
+  return ok and tostring(d) or tostring(math.floor(os.time() / 86400))
+end
+
+-- Until the pilot chooses, the units are those of the first altitude sensor
+-- the app sees.
+function host.sensorUnit(u)
+  if set.units or wantUnits then return end
+  if stage == "ready" then wantUnits = u else set.units = u; saveSet() end
+end
+
+function host.unitsShown() return wantUnits or host.units() end
+function host.setUnits(u)
+  if u == host.unitsShown() then return end
+  wantUnits = u
+end
+
+function host.setTheme(v)
+  set.theme = v
+  tt.S.cfg.theme, nf.S.cfg.theme = v, v
+  saveSet()
+  lcd.invalidate()
+end
+
+function host.rxSource() return ((set.mode == "tt") and tt or nf).S.rxBattSrc end
+function host.setRxSensor(name)
+  tt.setRxSensor(name)
+  nf.setRxSensor(name)
+end
+
+function host.core(mode) return mode == "tt" and tt or nf end
+
+-- ---------------------------------------------------------------- in the air?
+
+-- True from the launch button until the landing. A flight that has not
+-- reached MIN_FLIGHT_FT ten seconds in was a press on the bench.
+local function inFlight()
+  if not nf then return false end
+  local F = nf.S.F
+  if F then return F.maxAlt >= MIN_FLIGHT_FT or not F.launchFrozen end
+  return nf.S.armed or tt.S.captureAt ~= nil
+end
+host.inFlight = inFlight
+
+local function status(text)
+  local c = host.core(set.mode)
+  if c then c.setStatus(text) end
+end
+
+-- ---------------------------------------------------------------- modules
+
+local function load(file, ...)
+  local f, err = loadfile(BASE .. file)
+  if not f then error(err or (file .. " not found")) end
+  return f(...)
+end
+
+local function findFolder()
+  for _, d in ipairs({ "/scripts/" .. APP.FOLDER .. "/Files/", "SCRIPTS:/" .. APP.FOLDER .. "/Files/", "Files/" }) do
+    local f = io.open(d .. "probe.tmp", "w")
+    if f then
+      f:write("x"); f:close()
+      if os.remove then pcall(os.remove, d .. "probe.tmp") end
+      return d
+    end
+  end
+end
+
+local function log(code, detail) if tt then pcall(tt.diag, code, (string.gsub(detail, ",", ";"))) end end
+host.log = log
+
+local loading                        -- the mode whose two files are being loaded
+local function loadMode(mode)
+  draw, screen = nil, nil            -- let go of the other mode first: the two never sit in memory together
+  loading = mode
+  stage = "draw"
+end
+
+-- One step per wakeup: each file is compiled in a tick of its own, and
+-- capture starts as soon as the cores are in, before any screen is.
+local STEPS = {
+  folder = function()
+    host.dir = findFolder()
+    if host.dir then readSet() end
+    stage = "import"
+  end,
+  import = function()
+    if host.dir and not import then import = load("import.lua", host) end
+    if import and not import.step(set) then return end
+    if import then
+      host.imported = import.summary()
+      if import.changed then saveSet() end
+    end
+    import = nil
+    stage = "tt"
+  end,
+  tt = function() tt = tt or load("tt_core.lua", host); tt.init(); stage = "nf" end,
+  nf = function() nf = nf or load("nf_core.lua", host); nf.init(); stage = "settings" end,
+  settings = function()
+    settings = load("settings.lua", host)
+    asking = set.day ~= today()
+    -- one voltage sensor for both modes: a pilot who had picked one in only
+    -- one of the two apps keeps that pick
+    local a, b = tt.rxSensorName(), nf.rxSensorName()
+    if a ~= b then
+      if a == "RxBatt" then tt.S.cfg.rxSensor = b; tt.resolveRxSource()
+      else nf.S.cfg.rxSensor = a; nf.resolveRxSource() end
+    end
+    if host.imported then log("import", host.imported) end
+    loadMode(set.mode)
+  end,
+  draw = function() draw = load(loading .. "_draw.lua", host.core(loading)); stage = "screen" end,
+  screen = function()
+    screen = load(loading .. "_screen.lua", host.core(loading), draw, settings)
+    if asking and not ask then ask = load("ask.lua", host) end
+    gen, loading = gen + 1, nil
+    stage = "ready"
+  end,
+}
+
+local function step()
+  local ok, err = pcall(STEPS[stage])
+  if ok then
+    host.retryAt, faultText = nil, nil
+  else
+    faultText = tostring(err)
+    host.retryAt = os.time() + 2
+    log("load_error", stage .. " " .. faultText)
+  end
+end
+
+-- ---------------------------------------------------------------- the question
+
+-- The answer for today. Taken from a pick, or from a launch: nobody is asked
+-- in the air, the mode used last opens and stays.
+local function answer(mode)
+  asking, ask = false, nil
+  set.day = today()
+  if mode ~= set.mode then want = mode else want = nil; saveSet() end
+  log("mode", MODES[mode])
+  lcd.invalidate()
+end
+host.answer = answer
+
+local function questionShown(w, h)
+  return asking and ask and stage == "ready" and ask.fits(w, h) and not inFlight()
+end
+
+function host.requestSwitch(mode) want = mode end
+
+-- ---------------------------------------------------------------- widget
+
+-- FS1-FS4, read once for both modes. They act on the page that is on screen
+-- (painted in the last two seconds), whether or not it holds focus.
+local FS_CATEGORY = rawget(_G, "CATEGORY_FUNCTION_SWITCH") or 12
+local fs, fsPrev, fsAt, fsHit, fsHitAt = {}, {}, 0, nil, 0
+local function pollFS()
+  local now = os.time()
+  if now ~= fsAt and not (fs[1] and fs[2] and fs[3] and fs[4]) then
+    fsAt = now
+    for i = 1, 4 do
+      if not fs[i] then
+        local ok, src = pcall(system.getSource, { category = FS_CATEGORY, member = i - 1 })
+        if ok then fs[i] = src end
+      end
+    end
+  end
+  for i = 1, 4 do
+    local ok, v = false, nil
+    if fs[i] then ok, v = pcall(fs[i].value, fs[i]) end
+    if ok and type(v) == "number" then
+      if fsPrev[i] and fsPrev[i] <= 0 and v > 0 then fsHit, fsHitAt = i, now end
+      fsPrev[i] = v
+    end
+  end
+  if fsHit and now - fsHitAt > 1 then fsHit = nil end
+end
+
+local function appOf(widget)
+  if widget.gen ~= gen and screen then
+    widget.app = screen.new({ keys = { "CHANGE", "LOG", "SETUP", "CONFIG" }, needsFocus = true })
+    widget.gen = gen
+  end
+  return screen and widget.app or nil
+end
+
+local lastModel
+local function followModel()
+  local ok, n = pcall(model.name)
+  if ok and n ~= lastModel then
+    if lastModel then fs, fsPrev = {}, {} end
+    lastModel = n
+  end
+end
+
+local waitingSaid
+local function applyRequests(widget)
+  if not (want or wantUnits) then waitingSaid = nil return end
+  if inFlight() then
+    if want and want ~= set.mode and waitingSaid ~= want then
+      waitingSaid = want
+      if widget.app and widget.app.leaveForm then widget.app.leaveForm() end
+      status(MODES[want] .. " opens after you land")
+    end
+    return
+  end
+  if wantUnits then
+    set.units, wantUnits = wantUnits, nil
+    saveSet()
+    tt.setUnits()
+    nf.setUnits(set.units)
+    rebuildForm = true
+  end
+  if want then
+    local mode = want
+    want, waitingSaid = nil, nil
+    if mode ~= set.mode then
+      if widget.app and widget.app.leaveForm then widget.app.leaveForm() end
+      host.core(mode).S.recap = nil          -- an old recap must not greet the pilot
+      set.mode = mode
+      saveSet()
+      loadMode(mode)
+    end
+  end
+end
+
+function host.wakeup(widget)
+  if stage ~= "ready" then
+    if not host.retryAt or os.time() >= host.retryAt then step() end
+    lcd.invalidate()
+  end
+  followModel()
+  -- each in its own pcall: a fault in one must not stop the other recording
+  if tt then
+    local ok, err = pcall(tt.wakeup)
+    if not ok then host.fault("tt wakeup", tostring(err)) end
+  end
+  if nf then
+    nf.S.hold = tt.loading()                 -- one log at a time
+    local ok, err = pcall(nf.wakeup)
+    if not ok then host.fault("nf wakeup", tostring(err)) end
+  end
+  pollFS()
+  if stage ~= "ready" then return end
+
+  if asking and (tt.S.sessionLaunches > 0 or (nf.S.F and nf.S.F.maxAlt >= MIN_FLIGHT_FT)) then
+    answer(set.mode)
+  end
+  applyRequests(widget)
+  if stage ~= "ready" then return end
+
+  local app = appOf(widget)
+  local w, h = lcd.getWindowSize()
+  local now = os.time()
+  local seen = widget.paintAt and now - widget.paintAt <= 2
+  if fsHit and seen then
+    local i = fsHit
+    fsHit = nil
+    if questionShown(w, h) then ask.press(i)
+    elseif app.fits(w, h) then app.pressKey(i) end
+  end
+  if rebuildForm then
+    rebuildForm = false
+    if app.V.inForm then form.clear(); settings.build() end
+  end
+  if app.prepare then app.prepare() end
+  if draw.graphPrepare and draw.graphPrepare() then lcd.invalidate() end
+  -- Ethos drops a widget's focus after ten idle seconds; on a list being read
+  -- it is held, so the wheel keeps working
+  if app.scrolls and app.scrolls() and lcd.hasFocus and lcd.resetFocusTimeout and lcd.hasFocus()
+     and (not widget.focusHeldAt or now - widget.focusHeldAt >= 5) then
+    widget.focusHeldAt = now
+    lcd.resetFocusTimeout()
+  end
+  if questionShown(w, h) then
+    if widget.paintAt ~= now or ask.dirty then lcd.invalidate() end
+  elseif not app.needsPaint or app.needsPaint() then
+    lcd.invalidate()
+  end
+end
+
+local function paintMessage(w, h, lines)
+  lcd.color(lcd.RGB(246, 246, 248))
+  lcd.drawFilledRectangle(0, 0, w, h)
+  lcd.font(FONT_S)
+  local _, th = lcd.getTextSize("8")
+  for i, l in ipairs(lines) do
+    lcd.color(i == 1 and lcd.RGB(20, 20, 22) or lcd.RGB(110, 110, 116))
+    lcd.drawText(8, 8 + (i - 1) * (th + 6), l)
+  end
+end
+
+function host.paint(widget, w, h)
+  widget.paintAt = os.time()
+  if import and import.problem and import.problem() then
+    paintMessage(w, h, import.problem())
+    return
+  end
+  local app = stage == "ready" and appOf(widget)
+  if not app then
+    paintMessage(w, h, { APP.NAME, faultText and ("can't load: " .. string.sub(faultText, -60)) or "loading" })
+    return
+  end
+  if questionShown(w, h) then ask.paint(w, h, draw, set.mode) else app.paint(w, h) end
+end
+
+function host.event(widget, category, value, x, y)
+  if import and import.event then return import.event(value) end
+  if stage ~= "ready" then return false end
+  local app = appOf(widget)
+  local w, h = lcd.getWindowSize()
+  if questionShown(w, h) then return ask.event(value, x, y, category) end
+  if not app.fits(w, h) then return false end
+  return app.event(value, x, y, category)
+end
+
+function host.menu(widget)
+  if stage ~= "ready" then return {} end
+  local app = appOf(widget)
+  local items = {}
+  if app.open then items[1] = { "Stats", function() app.open("stats") end } end
+  items[#items + 1] = { APP.NAME .. " settings", function() app.openConfig() end }
+  return items
+end
+
+-- ---------------------------------------------------------------- faults
+
+function host.fault(what, err)
+  status(what .. ": " .. err)
+  if host.lastFault ~= err then host.lastFault = err; log("fault", what .. " " .. err) end
+end
+
+function host.paintError(err)
+  if lastPaintErr ~= err then lastPaintErr = err; log("painterr", err) end
+end
+
+return host
