@@ -51,7 +51,10 @@ def read(path):
 def rows(text): return [l for l in (text or "").split("\n") if l and l[0] != "#"]
 
 
-def model(base, widgets, layout):
+KEYS = {}
+
+
+def model(base, widgets, layout, only=None):
     m = json.loads(json.dumps(base))
     ref = lambda c, n: {"category": c, "member": n}
     def ls(name, source):
@@ -66,14 +69,15 @@ def model(base, widgets, layout):
         ((1, "Speed", 5), (2, "Launch", 0), (3, "Zoom", 1), (4, "Landing", 2))]
     m["vars"] = [{"key": 0, "name": "V_RudOffset", "comment": "", "values": {"defaultValue": 0, "rates": []}, "min": -1000, "max": 1000, "actions": []}]
     def sensor(name, app, unit, dec):
-        return {"key": {"type": "sport", "module": 0, "band": 0, "rx": 0, "physId": 0x1A, "appId": app}, "name": name, "displayUnit": unit,
+        return {"key": {"type": "sport", "module": 0, "band": 0, "rx": 0, "physId": 0x1A, "appId": app, **KEYS.get(name, {})}, "name": name, "displayUnit": unit,
                 "displayDecimals": dec, "writeLogs": False, "resetCondition": ref("logic_switch", 0) if name == "Altitude" else None}
-    m["telemetry"] = {"competition": False, "sensors": [sensor("Altitude", 0x0100, UNITS["m"], 1), sensor("RxBatt", 0xF104, UNITS["V"], 2)]}
+    m["telemetry"] = {"competition": False, "sensors": [sensor(*x) for x in
+                                          (("Altitude", 0x0100, UNITS["m"], 1), ("RxBatt", 0xF104, UNITS["V"], 2)) if only in (None, x[0])]}
     m["screens"] = [{"key": layout, "widgets": [{"key": k, "title": False} for k in widgets]}]
     return m
 
 
-UNITS = {"m": 9, "V": 1}
+UNITS = {"m": 10, "V": 2}
 CLOCK = {"n": 0}
 
 
@@ -131,6 +135,16 @@ try:
         json.dump(model(base, widgets, layout), open(OUT + "/model.json", "w"))
         r = cmd("applyModelJson", OUT + "/model.json"); note("model: " + json.dumps(r)[:300])
         cmd("wait", 3000); settle()
+
+    # which key the firmware takes for each sensor
+    for name in ("Altitude", "RxBatt"):
+        for extra in ({}, {"subId": 0}, {"physId": 0x1B}, {"physId": 0x1B, "subId": 0}, {"physId": 0}, {"physId": 0, "subId": 0},
+                      {"physId": 0x19, "subId": 0}, {"rx": 1}, {"rx": 1, "subId": 0}, {"module": 1}, {"subId": 1}, {"appId": 0x0110}):
+            KEYS[name] = extra
+            json.dump(model(base, ["none"], "full_screen", name), open(OUT + "/try.json", "w"))
+            r = cmd("applyModelJson", OUT + "/try.json")
+            note(name + " key " + json.dumps(extra) + ": " + json.dumps(r)[:160])
+            if r.get("ok"): break
 
     if WHAT == "coach":
         apply([KEY["DLGCoach"]], "full_screen")

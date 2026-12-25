@@ -413,3 +413,9 @@ Review Log rows are cached on `core.logKey()` and rebuilt in wakeup
 (`app.prepare`, called from main.lua's wakeup): Review Log paint 17.9k ->
 2.2k app instructions at 440 throws. The harness checks create, every load
 wakeup, a throw recorded mid-load and the cached Review Log paint.
+
+## DLG Coach (this repository, folder DLGCoach/)
+
+The combined glider app, Throw Trainer plus Nice Flight! in one widget. Its own
+notes are in `docs/DLGCoach.md`. `ThrowTrn/` stays a separate app: don't share
+files between the two folders.

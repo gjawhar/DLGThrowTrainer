@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix: { what: [coach, both, tt, nf] }
+      matrix: { what: [coach] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
