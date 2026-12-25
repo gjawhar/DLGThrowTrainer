@@ -422,15 +422,28 @@ and power-up minted a new id over gliders.csv. Rules now:
 
 - `openLines`/`readRows` tell "missing" from "could not read" (`fileInfo` asks
   os.stat and io.open; a short read is caught by size; a file seen this session
-  can't go "missing"). `readRows` returns nil on a failure: stop, never write back.
-- undo, MARK cancel, erase and trim use `rowsToEdit` / `saveRows`: files first,
-  memory after, `refuse()` when either fails.
-- `rewrite` goes through a `.tmp` that is checked, then swapped in;
-  `recoverTmp` finishes a swap a power-off cut short.
+  can't go "missing"). `readRows` returns nil, reason on a failure: stop, never
+  write back.
+- **One whole copy is always on the card and the app knows which.** `prepare`
+  writes `<base>.tmp` ending in a `# end` comment line; `commit`/`settle` swap
+  it in (remove + rename, else copy). If the swap fails the .tmp IS the file
+  (`S.inTmp`) until it works. At power-up a .tmp holding `# end` beats the
+  .csv; one without it is scrap. 2.1.4 reads these files too ("#" is a comment).
+- undo, MARK cancel, erase, trim use `linesToEdit` / `saveLines` / `saveBoth`:
+  files first, memory after, `refuse()` when either fails.
+- An append that fails is queued (`S.unsaved`) and retried once a second, order
+  gliders, launches, events; a line cut short is completed on a line of its own.
+- Settings unreadable: defaults, retry; edits made meanwhile are laid over the
+  file once it reads (`S.cfgPending`).
 - Glider list or log unreadable: `S.load` stays set and retries once a second,
   S.gid may be nil, throws wait in `S.held`. "Missing" beside other data files
-  is believed only after MISSING_TRIES. Without os.stat an unreadable file looks
-  missing, so there the wait is bounded, but nothing is ever rewritten from it.
+  is believed only after MISSING_TRIES, a blank file after BLANK_TRIES. Without
+  os.stat an unreadable file looks missing, so there the wait is bounded, but
+  nothing is ever rewritten from it.
 - `ensureLoaded()` returns false while the log can't be read. Check it.
+- **create touches no file.** The first wakeup finds the folder, the glider and
+  its settings; later ones load the log.
+- A 0 ft reading no longer clears sample data (it is not a throw).
 - `harness/storage_test.lua` injects the faults (run by harness/run.py), with
-  and without os.stat, plus 60 random runs with 30% of file calls failing.
+  and without os.stat: random runs, plus sweeps that fail or cut the power at
+  every single file call. Add a case there for any new file access.

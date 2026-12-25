@@ -143,6 +143,9 @@ os.time = function() return realTime() + tOff end
 
 print("\n-- boot + seed (V_RudOffset really at +5, first reads unsettled at 0)")
 SIM.rud = 5; SIM.rudSettleAt = os.time() + 2
+do  -- another plane is known already, so this new one is believed new at once
+  local f = io.open("Files/gliders.csv", "w"); f:write("G0,0|9,Other\n"); f:close()
+end
 core.init()
 check(core.S.ready, "core.init ready")
 tick()
@@ -562,6 +565,9 @@ do
   core.S.ready = false; core.S.diagCount = nil
   local n = count(function() core.init() end)
   check(n < 3000, "create (core.init) with 440 throws and 340 diag rows under 3k (" .. n .. ")")
+  -- create touches no file; the first wakeup finds the folder, glider and settings
+  n = count(function() core.wakeup() end)
+  check(n < 10000, "the first wakeup (folder, glider, settings) under 10k (" .. n .. ")")
   check(core.S.diagCount == 340, "diag rows counted without parsing them (" .. tostring(core.S.diagCount) .. ")")
   check(core.loading() and sawText ~= nil, "the log is still loading after init")
   local worst, steps = 0, 0
@@ -675,7 +681,7 @@ do
 
   -- a model switch half way through a load closes the file it was reading
   core.S.ready = false; core.init()
-  core.wakeup()
+  core.wakeup(); core.wakeup()     -- the glider and settings, then the first slice
   check(core.loading() and open == 1, "a load in progress holds one file open")
   core.S.ready = false; core.init()
   check(open == 0, "restarting the load closes that file")

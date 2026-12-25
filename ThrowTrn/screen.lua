@@ -60,6 +60,7 @@ end
 -- usable directly from main.lua's widgetConfigure (the widget's settings
 -- page), not just from inside a screen.new() instance's own CONFIG key.
 local function confirmErase()
+  if core.logUnread() then core.erase() return end   -- refuses, and says why
   local nL, nC = core.counts()
   form.openDialog({
     title = "Erase all data",
@@ -329,6 +330,10 @@ function screen.new(opts)
       local stripH = h - pad * 2
       if stripH < m.th * 2 then stripH = m.th * 2 end
       draw.strip(pad, pad, w - pad * 2, stripH, core.strip(m.bars), m, p)
+      if core.logUnread() then
+        lcd.color(p.bad)
+        draw.textAt(pad, pad + math.floor(stripH / 2) - m.th, core.status() or "", w - pad * 2)
+      end
       return
     end
 
@@ -849,9 +854,12 @@ function screen.new(opts)
   local function activateRevertConfirm()
     local mark = V.revertMark
     if V.revertConfirmFocus == 2 and mark then
-      core.beginRevert(mark)
-      V.revertDone, V.revertDoneSnap = false, nil
-      V.screen = REVERTING
+      if core.beginRevert(mark) then
+        V.revertDone, V.revertDoneSnap = false, nil
+        V.screen = REVERTING
+      else
+        V.screen = MAIN               -- the log can't be read; the status line says so
+      end
     else
       -- "Keep current" goes back to wherever this was opened from.
       V.screen = (mark and mark.toBaseline) and SETUP or LOG
@@ -1209,8 +1217,9 @@ function screen.new(opts)
     local entries = buildLogRows()
     local total = #entries
     if total == 0 then
-      lcd.color(p.dim)
-      draw.textAt(pad, pad + headerH * 2, "no throws recorded", w - pad * 2)
+      local unread = core.logUnread()
+      lcd.color(unread and p.bad or p.dim)
+      draw.textAt(pad, pad + headerH * 2, unread and (core.status() or "") or "no throws recorded", w - pad * 2)
       return
     end
 
