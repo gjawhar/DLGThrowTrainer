@@ -516,6 +516,13 @@ diag = function(code, detail)
   return ok and res or false
 end
 
+-- "There is none" has been believed: put an empty file there (opening to add
+-- never empties one), so the next power-up needn't wonder.
+local function touch(base)
+  local f = S.dir and fopen(path(base), "a")
+  if f then pcall(f.close, f) S.seen[base] = true end
+end
+
 -- A read that keeps failing: one diag row when it starts, one when it ends.
 -- S.readFail is what the status line goes by.
 local function readFailed(what, base, why)
@@ -534,5 +541,5 @@ return { splitLine = splitLine, openLines = openLines, readLines = readLines, re
          flush = flush, appendRow = appendRow, pollUnsaved = pollUnsaved, rewrite = rewrite,
          recoverTmp = recoverTmp, linesToEdit = linesToEdit, saveLines = saveLines, saveBoth = saveBoth,
          refuse = refuse, clearDirError = clearDirError, diag = diag, NO_DIR = NO_DIR_ERROR,
-         readFailed = readFailed, readWorked = readWorked, DIAG_CAP = DIAG_CAP, DIAG_SLACK = DIAG_SLACK }
+         touch = touch, readFailed = readFailed, readWorked = readWorked, DIAG_CAP = DIAG_CAP, DIAG_SLACK = DIAG_SLACK }
 end

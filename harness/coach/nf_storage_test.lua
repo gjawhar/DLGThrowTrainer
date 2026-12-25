@@ -1,0 +1,141 @@
+-- Nice Flight! mode: a file that can't be read or written at the wrong moment
+-- must never cost a saved flight, a badge or a setting. Runs nf_core.lua on the
+-- pretend card of env.lua (storage.py loads that first). Returns true when
+-- everything passed.
+
+local fails, passes = 0, 0
+local function check(ok, msg)
+  if ok then passes = passes + 1; print("  ok   " .. msg) else fails = fails + 1; print("  FAIL " .. msg) end
+end
+local HOSTSTUB = { VERSION = "1.0.0", dir = "/scripts/DLGCoach/Files/", files = assert(loadfile("files.lua"))() }
+function HOSTSTUB.units() return "ft" end
+function HOSTSTUB.sensorUnit() end
+function HOSTSTUB.theme() return 2 end
+function HOSTSTUB.shows() return true end
+
+local OLD = 40
+local F0, B0
+local function card()
+  FS.files, FS.fault, FS.off, FS.dieAfter, FS.handles = {}, nil, false, nil, 0
+  SIM = freshSim()
+  local f = {}
+  for i = 1, OLD do
+    f[i] = string.format("%d,%s,ft,%d,%d,200,20,2,90,%d,0:0|11:170|140:0,,", T0 - 90000 + i * 200, i % 2 == 0 and "Bull Nose" or "Whip Tail", 90 + i, 150 + i, i % 3 == 0 and 1 or 0)
+  end
+  F0 = table.concat(f, "\n") .. "\n"
+  B0 = "ft,peak,first,400,506,1789000000,Bull Nose,,\nft,rech,rec,506,506,1789000000,Bull Nose,,\n"
+  put("nf_flights.csv", F0); put("nf_badges.csv", B0)
+  put("nf_config.csv", "*,units,ft\n*,niceHeight,350\nWhip Tail,rxSensor,ADC2\n")
+end
+local c
+local function run(n)
+  for _ = 1, n do NOW = NOW + 1; for _ = 1, 3 do local ok, e = pcall(c.wakeup); if not ok and not FS.off then error(e, 0) end end end
+end
+local function boot() c = assert(loadfile("nf_core.lua"))(HOSTSTUB); pcall(c.init); run(9) end
+local function flight(max)
+  SIM.fm = 2; SIM.alt = 0; run(1); SIM.fm = 3; SIM.alt = 90; run(1); SIM.fm = 0; run(4)
+  SIM.alt = max; run(5); SIM.alt = 0; SIM.fm = 4; run(3); SIM.fm = 0; run(1)
+end
+local function body(name)                       -- without the "# end" of a rewrite
+  return ((data(name) or ""):gsub("# end\n", ""))
+end
+local function healthy() FS.fault, FS.off, FS.dieAfter = nil, false, nil end
+
+-- What must be true after a healthy restart; new = the session's own flights too.
+local FLIGHTS = { 512, 330, 730 }
+local function intact(new)
+  healthy(); SIM = freshSim(); boot(); run(20)
+  local f, b, cfg = body("nf_flights.csv"), body("nf_badges.csv"), body("nf_config.csv")
+  if f:sub(1, #F0) ~= F0 then return "saved flights changed" end
+  if b:sub(1, #B0) ~= B0 then return "saved badges changed" end
+  if not cfg:find("Whip Tail,rxSensor,ADC2", 1, true) then return "the other plane's RX source" end
+  if not cfg:find("niceHeight,") or c.S.cfg.niceHeight ~= (new and 320 or c.S.cfg.niceHeight) then return "settings " .. tostring(c.S.cfg.niceHeight) end
+  if c.S.cfg.niceHeight ~= 350 and c.S.cfg.niceHeight ~= 320 then return "nice height " .. c.S.cfg.niceHeight end
+  for l in f:gmatch("[^\n]+") do
+    local _, n = l:gsub(",", "")
+    if n ~= 12 and new then return "broken row " .. l end
+  end
+  if new then
+    for _, h in ipairs(FLIGHTS) do
+      local _, n = f:gsub("," .. h .. ",%d+,", "")
+      if n ~= 1 then return "flight " .. h .. " saved " .. n .. " times" end
+    end
+    local _, first = b:gsub("peak,first,400,", "")
+    if first ~= 1 then return "Peak 400 awarded again" end
+    if not b:find("peak,first,600,730", 1, true) then return "Peak 600 missing" end
+  end
+  local n = 0
+  for _, p in ipairs(c.S.acc.order) do n = n + p.throws end
+  if n < OLD + (new and 3 or 0) then return "only " .. n .. " flights loaded" end
+  if FS.handles ~= 0 then return FS.handles .. " files left open" end
+end
+local function session()
+  boot(); flight(512)
+  c.S.cfg.niceHeight = 320; c.saveConfig(); run(2)
+  SIM.name = "Whip Tail"; run(4); flight(330)
+  SIM.name = "Bull Nose"; run(3); flight(730); run(4)
+end
+
+print("\n-- single cases")
+card(); FS.fault = function(p, m) if p:find("nf_flights") and (m == "r" or m == "read") then return m == "r" and "open" or "read" end end
+boot(); flight(512); run(3)
+check(c.S.held[1] and c.status() == "can't read saved flights - retrying (1 flight waiting)", "flights unreadable: the flight waits: " .. tostring(c.status()))
+check(c.erase() == false and body("nf_flights.csv") == F0, "erase is refused meanwhile")
+healthy(); run(8)
+check(#c.S.held == 0 and lines(data("nf_flights.csv")) == OLD + 1, "and is saved when they read again")
+card(); boot(); FS.fault = function(p, m) if p:find("nf_flights") and (m == "a" or m == "writing") then return m == "a" and "open" or "write" end end
+flight(512); run(3)
+check(select(2, c.status()) and lines(data("nf_flights.csv")) == OLD, "a flight that can't be saved says so: " .. tostring(c.status()))
+healthy(); run(3)
+check(lines(data("nf_flights.csv")) == OLD + 1 and not select(2, c.status()), "and is saved later")
+card(); boot(); c.erase(); run(8)
+check(lines(data("nf_flights.csv")) == 0 and lines(data("nf_badges.csv")) == 0 and #c.S.acc.order == 0, "erase empties both files")
+card(); FS.files = {}; boot(); check(not c.loading(), "a fresh card is ready within seconds")
+c.seedDemo(); run(8); check(#c.history() == 3, "samples show")
+flight(200); run(8)
+check(lines(data("nf_flights.csv")) == 1 and not (data("nf_flights.csv")):find(",1\n"), "the first real flight clears them")
+card(); boot(); c.seedDemo(); run(5)
+FS.fault = function(p, m) if p:find("nf_badges") and m == "r" then return "open" end end
+flight(200); run(5); healthy(); run(5)
+check(body("nf_flights.csv"):sub(1, #F0) == F0, "samples that can't be cleared cost no real flight")
+
+print("\n-- one fault at every file call, and power-off at every file call")
+for _, mode in ipairs({ "normal", "no rename", "no stat" }) do
+  local rename = os.rename
+  if mode == "no rename" then os.rename = nil end
+  FS.stat = mode ~= "no stat"
+  local calls = 0
+  card(); FS.fault = function(p) if not p:find("diag") then calls = calls + 1 end end
+  session()
+  local why = intact(true)
+  check(not why, mode .. ": healthy session (" .. calls .. " file calls) " .. tostring(why or ""))
+  local kinds = { r = "open", a = "open", w = "write", read = "read", writing = "write", stat = "stat", rename = "rename" }
+  for _, width in ipairs({ 1, 2, 3 }) do
+    local bad = {}
+    for at = 1, calls do
+      card(); local n = 0
+      FS.fault = function(p, m)
+        if p:find("diag") then return end
+        n = n + 1
+        if n >= at and n < at + width then return kinds[m] end
+      end
+      local ok, e = pcall(session)
+      local w = ok and intact(true) or not ok and "error " .. tostring(e)
+      if w then bad[#bad + 1] = at .. ": " .. w end
+    end
+    check(#bad == 0, string.format("%s: %d failed call(s) in a row anywhere cost nothing (%d) %s", mode, width, #bad, table.concat(bad, "; "):sub(1, 500)))
+  end
+  local bad = {}
+  for at = 1, calls do
+    card(); local n = 0
+    FS.fault = function(p) if not p:find("diag") then n = n + 1; if n >= at then FS.off = true; error("POWER OFF", 0) end end end
+    pcall(session)
+    local w = intact(false)
+    if w then bad[#bad + 1] = at .. ": " .. w end
+  end
+  check(#bad == 0, string.format("%s: power off at any file call keeps every saved flight (%d) %s", mode, #bad, table.concat(bad, "; "):sub(1, 500)))
+  os.rename = rename
+end
+FS.stat = true
+print(string.format("\nstorage: %d ok, %d failed", passes, fails))
+return fails == 0

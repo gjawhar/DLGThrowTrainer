@@ -124,6 +124,13 @@ local function paint() drawn = {}; app.paint(CW, CH) end
 local function tick() core.wakeup(); paint() end
 local function sec(n) for _ = 1, (n or 1) do tOff = tOff + 1; tick() end end
 -- Reloads run a slice per wakeup.
+local function loadAll()
+  for i = 1, 3000 do
+    if not core.loading() then return end
+    if i % 10 == 0 then tOff = tOff + 1 end
+    core.wakeup()
+  end
+end
 local function loaded() for _ = 1, 400 do tick() if not core.loading() and not core.S.reloadFlights then return end end end
 local function sawText(pat) for _, d in ipairs(drawn) do if d.t:find(pat, 1, true) then return true end end return false end
 local function inBounds()
@@ -195,7 +202,7 @@ check(core.S.ready, "core.init ready")
 check(core.loading(), "core.init leaves the log load to wakeup")
 tick()
 check(sawText("loading flight log"), "idle says the log is loading while it loads")
-repeat tick() until not core.loading()
+repeat sec(1) until not core.loading()
 check(core.state() == "idle", "starts idle")
 check(sawText("HISTORY") and sawText("BADGES") and sawText("CFG"), "idle key row")
 check(sawText("RX 3.74V"), "RX voltage shown")
@@ -694,14 +701,15 @@ do
   local n = 0
   debug.sethook(function() n = n + 1 end, "", 1); core.init(); debug.sethook()
   check(n < 3000, "create (core.init) with 1000 flights, 100 badges, 340 diag rows under 3k (" .. n .. ")")
-  check(core.S.diagCount == 340, "diag rows counted without parsing them (" .. tostring(core.S.diagCount) .. ")")
   local worst, steps = 0, 0
   while core.loading() and steps < 500 do
     local w = 0
+    if steps % 10 == 0 then tOff = tOff + 1 end
     debug.sethook(function() w = w + 1 end, "", 1); core.wakeup(); debug.sethook()
     if w > worst then worst = w end
     steps = steps + 1
   end
+  check(core.S.diagCount == 341, "diag rows counted without parsing them (" .. tostring(core.S.diagCount) .. ")")
   check(not core.loading(), "boot load finished in " .. steps .. " wakeups")
   check(worst < 12000, "no single load wakeup over 12k (" .. worst .. ")")
   local loaded = { #core.history(), core.today().throws, core.stats().planes[1].throws, core.recordHeight() }
@@ -711,7 +719,7 @@ do
   -- the flight mode is tracked while the log loads: a launch right after it is caught
   core.S.ready = false; core.S.prevFM = nil; core.init()
   SIM.fm = 0
-  while core.loading() do core.wakeup() end
+  loadAll()
   local before = #rows("flights")
   fly({ { 0, 0 }, { 4, 100 }, { 30, 120 }, { 40, 10 }, { 44, 4 } })
   check(#rows("flights") == before + 1, "first launch after the boot load is logged")
@@ -845,7 +853,9 @@ do
   core.S.memLogged = nil
   core.S.ready = false; core.init()
   local biggest = 0
-  while core.loading() do
+  for i = 1, 3000 do
+    if not core.loading() then break end
+    if i % 10 == 0 then tOff = tOff + 1 end
     core.wakeup()
     local ld = core.S.load
     if ld and ld.st and #ld.st.nice > biggest then biggest = #ld.st.nice end
@@ -861,24 +871,29 @@ do
   check(memRow, "a mem diag row reports Lua RAM once the log is in")
   -- a model switch half way through a load closes the file it was reading
   core.S.ready = false; core.init()
-  core.wakeup(); core.wakeup(); core.wakeup()
+  for _ = 1, 5 do core.wakeup() end
   local wasOpen = open
   SIM.model = "Whip Tail"; core.wakeup()
   check(wasOpen == 1 and open <= 1, "a model switch mid-load restarts it without leaking the open file (" .. open .. ")")
-  while core.loading() do core.wakeup() end
+  loadAll()
   check(open == 0, "and the restarted load closes its file")
   SIM.model = "Bull Nose"; core.wakeup()
-  while core.loading() do core.wakeup() end
+  loadAll()
 
   -- a read that fails part way loads nothing, never half a log or a
   -- cut-off line as a plane of its own
   failPath = "flights.csv"
   core.S.ready = false; core.init()
-  while core.loading() do core.wakeup() end
+  for _ = 1, 25 do sec(1) end
+  check(core.loading() and open <= 1 and core.logUnread() and #core.S.acc.order == 0,
+    "a flights.csv read error part way loads no flights and keeps trying")
+  check(sawText("can't read saved flights - retrying") and not sawText("no throws yet"), "and the screen says so")
+  fly({ { 0, 0 }, { 4, 170 }, { 40, 30 }, { 46, 3 } })
+  check(sawText("(1 flight waiting)") and #core.S.held == 1, "a flight landed meanwhile waits")
   failPath = nil
-  local nErr = 0
-  for _, b in ipairs(core.S.acc.order) do nErr = nErr + b.throws end
-  check(nErr == 0 and open == 0, "a flights.csv read error part way loads no flights (" .. nErr .. ")")
+  local had = #rows("flights")
+  sec(2); loadAll(); sec(2)
+  check(#rows("flights") == had + 1 and #core.S.held == 0 and not core.logUnread(), "and is logged once the file reads again")
   local ioRow = false
   for _, r in ipairs(rows("diag")) do if r[3] == "io_error" then ioRow = true end end
   check(ioRow, "and says so in diag.csv")
@@ -891,9 +906,9 @@ do
   core.S.ready = false; core.init()
   openAtAppend = nil
   fly({ { 0, 0 }, { 4, 170 }, { 40, 30 }, { 46, 3 } })
+  local midLoad = core.loading() and #core.S.held == 1
+  loadAll(); sec(1)
   check(openAtAppend == 0, "the load's reader is closed before the flight is appended (" .. tostring(openAtAppend) .. " open)")
-  local midLoad = core.loading()
-  while core.loading() do core.wakeup() end
   local m3 = 0
   for _, b in ipairs(core.S.acc.order) do m3 = m3 + b.throws end
   check(midLoad and m3 == 3001 and open == 0, "a flight landed mid-load is counted after it (" .. tostring(midLoad) .. ", " .. m3 .. ")")
@@ -911,7 +926,7 @@ do
   check(left == 5000 and m == 5000 and not core.loading(), "5600 flights are cut to the newest 5000, then reloaded (" .. left .. ", " .. m .. ")")
   f = realOpen("Files/nf_flights.csv", "w"); f:close()
   core.S.ready = false; core.init()
-  while core.loading() do core.wakeup() end
+  loadAll()
 
   -- (main.lua and the loading of modules: coach_test.lua)
   io.open = realOpen

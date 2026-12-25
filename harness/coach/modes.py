@@ -13,7 +13,10 @@ for mode, name in (("tt", "Throw Trainer"), ("nf", "Nice Flight!")):
     shutil.copytree(SRC, run, dirs_exist_ok=True)
     os.chdir(run)
     lua, out = LuaRuntime(unpack_returned_tuples=True), []
-    lua.globals().print = lambda *a: out.append(" ".join(str(x) for x in a))
+    def note(*a):
+        out.append(" ".join(str(x) for x in a))
+        if "-v" in sys.argv: print(out[-1], flush=True)
+    lua.globals().print = note
     lua.execute("os.exit = function() end")
     try:
         lua.execute(open(os.path.join(HERE, mode + "_test.lua"), encoding="utf-8").read())
@@ -23,7 +26,5 @@ for mode, name in (("tt", "Throw Trainer"), ("nf", "Nice Flight!")):
     ok = sum(l.startswith("  ok") for l in out)
     print(f"{name}: {ok} passed, {len(fails)} failed")
     print("\n".join(fails))
-    if "-v" in sys.argv:
-        print("\n".join(out))
     bad += len(fails)
 sys.exit(1 if bad else 0)

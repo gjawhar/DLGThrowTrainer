@@ -310,17 +310,17 @@ function screen.new(opts)
       end
       line(y + lineH, "Today", long)
     else
-      line(y + lineH, "Today", "no throws yet")
+      line(y + lineH, "Today", core.logUnread() and "--" or "no throws yet")
     end
     -- status text lives on this screen only
-    local status = core.status()
+    local status, fault = core.status()
     if not status then
       local ts = core.telemetryState()
       local tail = (ts == "ok") and "ready" or ((ts == "none") and "no telemetry link" or "stale telemetry")
       status = core.S.model .. " - " .. tail
     end
     if core.timeScale() > 1 then status = string.format("TEST CLOCK x%d (simulator) - %s", core.timeScale(), status) end
-    draw.font("small"); lcd.color(p.dim)
+    draw.font("small"); lcd.color(fault and p.bad or p.dim)
     draw.textAt(x1, h - m.th - 2, status, w - x1 * 2)
   end
 
@@ -418,7 +418,7 @@ function screen.new(opts)
     local rowH = m.th + 6
     if #list == 0 then
       draw.font("small"); lcd.color(p.dim)
-      draw.textAt(x1, y + 8, "No nice flights yet.")
+      draw.textAt(x1, y + 8, core.logUnread() and "--" or "No nice flights yet.")
       return
     end
     for r = 0, HISTORY_ROWS - 1 do
@@ -594,7 +594,7 @@ function screen.new(opts)
     local note = string.format(narrow and "thermal = +%d %s" or "thermal = %d %s+ above launch", core.S.cfg.climb, u)
     if #planes == 0 then
       draw.font("small"); lcd.color(p.dim)
-      draw.textAt(x1, y + 8, "No flights yet.")
+      draw.textAt(x1, y + 8, core.logUnread() and "--" or "No flights yet.")
       V.statsFit = 1
       statsFooter(w, h, m, p, 1, 0, 0, note)
       return
@@ -639,7 +639,7 @@ function screen.new(opts)
     local y = top + 2
     if #planes == 0 then
       draw.font("small"); lcd.color(p.dim)
-      draw.textAt(x1, y + 8, "No flights yet.")
+      draw.textAt(x1, y + 8, core.logUnread() and "--" or "No flights yet.")
       V.statsFit = 1
       statsFooter(w, h, m, p, 1, 0, 0, note)
       return
@@ -680,7 +680,7 @@ function screen.new(opts)
       y = y + nameH + 2
       if #b.badges == 0 then
         draw.font("tiny"); lcd.color(p.grey)
-        draw.textAt(x1, y, "no badges yet")
+        draw.textAt(x1, y, core.logUnread() and "--" or "no badges yet")
         y = y + tinyH + 6
       else
         local cx, cy, rows = x1, y, 1

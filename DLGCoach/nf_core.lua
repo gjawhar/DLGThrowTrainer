@@ -36,7 +36,6 @@ local STATS_MIN_THROWS    = 5     -- fewer throws than this: the plane's percent
 local MAX_SAMPLES         = 3600
 local FLIGHT_CAP          = 5000
 local HISTORY_CAP         = 200
-local DIAG_CAP            = 300
 local STATUS_SEC          = 4
 local ALERT_DELAY_SEC     = 2
 
@@ -75,7 +74,13 @@ local S = {
   today = nil,
   history = {},       -- nice flights, newest first
   B = nil,            -- badge state for the active unit system
-  diagCount = nil, diagLost = 0,
+  badgesIn = false,   -- and it holds what is on the card
+  held = {},          -- flights landed while the log was loading or unreadable
+  readFail = nil,     -- { what, since } while a file can't be read
+  cfgPending = false, -- the model whose settings are still to be read, S.cfg is defaults
+  cfgUnseen = false,  -- there was no config.csv to be seen at the load
+  cfgSave = {},       -- model -> settings still to be written
+  diagCount = nil,
   sourcesAt = 0,
 }
 core.S = S
@@ -134,12 +139,22 @@ core.timeScale = timeScale
 local function clock() return os.time() * timeScale() end
 
 function core.setStatus(text) S.status = text; S.statusAt = os.time() end
+-- Second value true: a fault, to be drawn in the warning colour.
 function core.status()
-  if S.ioError then return "storage: " .. S.ioError end
   if S.status and os.time() - S.statusAt <= STATUS_SEC then return S.status end
+  -- one slow read is not worth a warning: it says "loading" for the first 2 s
+  local rf = S.readFail
+  if rf and os.time() - rf.since >= 2 then
+    local n = #S.held
+    return "can't read saved " .. rf.what .. " - retrying"
+      .. (n > 0 and string.format(" (%d flight%s waiting)", n, n == 1 and "" or "s") or ""), true
+  end
+  if S.ioError then return "storage: " .. S.ioError, true end
   if S.load then return "loading flight log" end
   return nil
 end
+-- The log is there but can't be read: a screen must not claim "no flights yet".
+function core.logUnread() return S.readFail ~= nil and S.readFail.what == "flights" end
 
 -- ---------------------------------------------------------------- files
 
@@ -147,160 +162,26 @@ end
 -- starts with "nf_", so S.dir carries the prefix.
 local function resolveDir() return host.dir and (host.dir .. "nf_") end
 
-local function path(base) if not S.dir then return nil end return S.dir .. base .. ".csv" end
-
-local function splitLine(line)
-  local out = {}
-  for field in string.gmatch(line .. ",", "([^,]*),") do out[#out + 1] = field end
-  return out
-end
-
--- A file's data lines, one per call, streamed: never the whole file in RAM,
--- only the 2 KB chunk being split. Comment ("#") and empty lines are skipped.
--- Only numeric reads work on Ethos (BEST_PRACTICES 1), so each 2 KB chunk is
--- cut into its complete lines in one gmatch pass (a short chunk is the end of
--- the file) and the unfinished tail waits for the next chunk. The handle
--- closes at the end, on a read error (the third return value then says so,
--- and the unfinished tail is dropped, never returned as a line), or when the
--- caller calls the second return value (a load abandoned half way). Lua RAM
--- was the limit on an X20 Pro (2026-12-01): the whole-file reads held the
--- text twice, plus every line.
-local CHUNK = 2048
-local function openLines(base)
-  local p = path(base)
-  local f = p and io.open(p, "r")
-  if not f then return function() return nil end, function() end, function() return false end end
-  local queue, qi, qn = {}, 1, 0
-  local rest, eof, failed = "", false, false
-  local function close()
-    if f then pcall(function() f:close() end) f = nil end
-    eof = true
-  end
-  local byte = string.byte
-  local function keep(l)                            -- data line? (CR stripped)
-    if byte(l, -1) == 13 then l = string.sub(l, 1, -2) end
-    if l ~= "" and byte(l, 1) ~= 35 then qn = qn + 1; queue[qn] = l end   -- 35 = "#"
-  end
-  local function nextLine()
-    while true do
-      if qi <= qn then
-        qi = qi + 1
-        return queue[qi - 1]
-      elseif eof then
-        if rest == "" then return nil end
-        qi, qn = 1, 0
-        keep(rest)                                  -- the last line, without a newline
-        rest = ""
-      else
-        local ok, chunk = pcall(function() return f:read(CHUNK) end)
-        if not ok then
-          core.setStatus("read error (" .. base .. ")")
-          failed, chunk, rest = true, nil, ""
-        end
-        if not chunk or chunk == "" or #chunk < CHUNK then close() end
-        if chunk and chunk ~= "" then
-          local data, last = rest .. chunk, nil
-          qi, qn = 1, 0
-          for l, e in string.gmatch(data, "([^\r\n]*)\r?\n()") do
-            if l ~= "" and byte(l, 1) ~= 35 then qn = qn + 1; queue[qn] = l end   -- 35 = "#"
-            last = e
-          end
-          rest = last and string.sub(data, last) or data
-        end
-      end
-    end
-  end
-  return nextLine, close, function() return failed end
-end
-
--- Every data line. A read that fails part way returns none, as the
--- whole-file read did, so no caller rewrites a file from half of it.
-local function readLines(base)
-  local out = {}
-  local nextLine, _, failed = openLines(base)
-  for line in nextLine do out[#out + 1] = line end
-  if failed() then return {} end
-  return out
-end
-
-local function readRows(base)
-  local rows = readLines(base)
-  for i = 1, #rows do rows[i] = splitLine(rows[i]) end
-  return rows
-end
+-- Reading and writing the card is in files.lua, one copy for both modes.
+local files = host.files(S, {
+  bases = { "flights", "badges", "config" },
+  noun = "flights",
+  who = function() return S.model end,
+  has = function(base)
+    if base == "flights" then return #S.acc.order > 0 end
+    return base == "badges" and next(S.B.perModel) ~= nil
+  end,
+  setStatus = function(text) core.setStatus(text) end,
+})
+local splitLine, openLines, readRows = files.splitLine, files.openLines, files.readRows
+local appendRow, rewrite, refuse = files.appendRow, files.rewrite, files.refuse
+local readFailed, readWorked = files.readFailed, files.readWorked
 core.readRows = readRows
 
--- Row count, 2 KB at a time (the whole file used to be read into one
--- string just to count it).
-local function countLines(base)
-  local p = path(base)
-  local f = p and io.open(p, "r")
-  if not f then return 0 end
-  local n = 0
-  pcall(function()
-    while true do
-      local chunk = f:read(2048)
-      if not chunk or chunk == "" then break end
-      local _, k = string.gsub(chunk, "\n", "")
-      n = n + k
-      if #chunk < 2048 then break end
-    end
-  end)
-  pcall(function() f:close() end)
-  return n
-end
-
-local NO_DIR_ERROR = "no writable Files/ folder"
-local function clearWriteError()
-  if S.ioError and S.ioError ~= NO_DIR_ERROR then S.ioError = nil end
-end
-
-local function appendRow(base, fields)
-  local p = path(base)
-  if not p then return false end
-  local f = io.open(p, "a")
-  if not f then S.ioError = "append " .. base return false end
-  f:write(table.concat(fields, ",") .. "\n")
-  f:close()
-  clearWriteError()
-  return true
-end
-
-local function rewrite(base, rows)
-  local p = path(base)
-  if not p then return false end
-  local f = io.open(p, "w")
-  if not f then S.ioError = "rewrite " .. base return false end
-  for i = 1, #rows do
-    local r = rows[i]
-    f:write((type(r) == "string" and r or table.concat(r, ",")) .. "\n")    -- a row, or a raw line
-  end
-  f:close()
-  clearWriteError()
-  return true
-end
-
--- Files/diag.csv: ts,model,code,detail. Event-driven only, never per wakeup.
--- Detail must not contain commas.
+-- Files/nf_diag.csv: ts,model,code,detail. Event-driven only, never per
+-- wakeup. Detail must not contain commas.
 local function diag(code, detail)
-  if not S.dir then return false end
-  detail = tostring(detail or ""):gsub(",", ";")
-  if S.diagLost > 0 then detail = detail .. " lost=" .. S.diagLost end
-  local ok = appendRow("diag", { tostring(os.time()), S.model or "?", code, detail })
-  if ok then
-    S.diagLost = 0
-    S.diagCount = (S.diagCount or 0) + 1
-    if S.diagCount > DIAG_CAP + 50 then
-      local rows = readLines("diag")
-      if #rows == 0 then return ok end                -- a failed read: never rewrite it from nothing
-      local kept = {}
-      for i = math.max(1, #rows - DIAG_CAP + 1), #rows do kept[#kept + 1] = rows[i] end
-      if rewrite("diag", kept) then S.diagCount = #kept end
-    end
-  else
-    S.diagLost = S.diagLost + 1
-  end
-  return ok
+  return files.diag(code, (string.gsub(tostring(detail or ""), ",", ";")))
 end
 core.diag = diag
 
@@ -322,37 +203,97 @@ local NUMERIC = { niceHeight = true, niceTimeMin = true, climb = true, landAlt =
 -- metres, so a unit change goes back to the other ladder's round defaults.
 local HEIGHTS = { niceHeight = true, climb = true, landAlt = true }
 
+-- While config.csv can't be read S.cfg is the defaults, S.cfgPending is set and
+-- pollConfig keeps trying; a setting changed meanwhile (it differs from
+-- S.cfgBase) is kept on top of what the file says once it is read.
+local storeConfig
 local function loadConfig()
-  local rows = readRows("config")
+  local edits = {}
+  if S.cfgPending and S.cfgPending == S.model then
+    for k, v in pairs(S.cfg) do
+      if S.cfgBase[k] ~= v then edits[k] = v end
+    end
+  end
   local units, saved = host.units(), "ft"
-  for _, r in ipairs(rows) do if r[1] == "*" and r[2] == "units" and r[3] == "m" then saved = "m" end end
+  local rows, why = readRows("config")
+  for _, r in ipairs(rows or {}) do
+    if r[1] == "*" and r[2] == "units" then saved = (r[3] == "m") and "m" or "ft" end
+  end
   local cfg = defaults(units)
-  cfg.rxSensor = nil
-  for _, r in ipairs(rows) do
+  for _, r in ipairs(rows or {}) do
     local scope, key, val = r[1], r[2], r[3]
     if scope == "*" and NUMERIC[key] and (saved == units or not HEIGHTS[key]) then
       local n = tonumber(val)
       if n then cfg[key] = n end
-    elseif scope == S.model and key == "rxSensor" and val and val ~= "" then
-      cfg.rxSensor = val
+    elseif scope == S.model and key == "rxSensor" then
+      cfg.rxSensor = val ~= "" and val or nil
     end
   end
+  -- changed on this or another plane and not on the card yet
+  for model, c in pairs(S.cfgSave) do
+    if c.units == units then for key in pairs(NUMERIC) do cfg[key] = c[key] end end
+    if model == S.model then cfg.rxSensor = c.rxSensor end
+  end
   cfg.theme = host.theme()
-  S.cfg = cfg
+  S.cfg, S.cfgBase = cfg, {}
+  for k, v in pairs(cfg) do S.cfgBase[k] = v end
+  for k, v in pairs(edits) do cfg[k] = v end
+  S.cfgRetryAt = os.time() + 1
+  if not rows then
+    S.cfgPending = S.model
+    readFailed("settings", "config", why)
+    return
+  end
+  S.cfgPending, S.cfgUnseen = false, why == "missing"
+  readWorked("settings")
+  if next(edits) then storeConfig() end
+end
+
+local function writeConfig(model, c)
+  local rows, why = readRows("config")
+  if not rows then return false end          -- the other planes' RX sources are in there
+  local kept = {}
+  for _, r in ipairs(rows) do
+    if r[1] ~= "*" and not (r[1] == model and r[2] == "rxSensor") then kept[#kept + 1] = r end
+  end
+  kept[#kept + 1] = { "*", "units", c.units }
+  for key in pairs(NUMERIC) do kept[#kept + 1] = { "*", key, tostring(c[key]) } end
+  if c.rxSensor then kept[#kept + 1] = { model, "rxSensor", c.rxSensor } end
+  if why ~= "missing" then return rewrite("config", kept) end
+  -- No config.csv: add to it rather than replace it. If it was there after all
+  -- nothing is lost, and the later row wins when it is read.
+  for i = 1, #kept do
+    if not files.appendLine("config", table.concat(kept[i], ",")) then return false end
+  end
+  return true
+end
+
+storeConfig = function()
+  S.cfgSave[S.model] = S.cfg
+  S.cfgRetryAt = os.time() + 1
+  if writeConfig(S.model, S.cfg) then S.cfgSave = {} end     -- one write holds the shared ones
 end
 
 function core.saveConfig()
-  local rows = readRows("config")
-  local kept = {}
-  for _, r in ipairs(rows) do
-    local mine = (r[1] == "*") or (r[1] == S.model and r[2] == "rxSensor")
-    if not mine then kept[#kept + 1] = r end
+  if not S.dir or S.cfgPending then return end   -- pending: loadConfig saves the edits
+  if S.cfgUnseen then                            -- look again before writing over it
+    S.cfgPending = S.model
+    loadConfig()
+  else
+    storeConfig()
   end
-  local c = S.cfg
-  kept[#kept + 1] = { "*", "units", c.units }
-  for key in pairs(NUMERIC) do kept[#kept + 1] = { "*", key, tostring(c[key]) } end
-  if c.rxSensor then kept[#kept + 1] = { S.model, "rxSensor", c.rxSensor } end
-  rewrite("config", kept)
+end
+
+-- Once a second while settings are still to be read or written.
+local function pollConfig()
+  if S.F or not (S.cfgPending or next(S.cfgSave)) or os.time() < (S.cfgRetryAt or 0) then return end
+  S.cfgRetryAt = os.time() + 1
+  local model, c = next(S.cfgSave)
+  if model and writeConfig(model, c) then S.cfgSave[model] = nil end
+  if S.cfgPending then
+    loadConfig()
+    if not S.cfgPending then core.resolveRxSource() end
+  end
 end
 
 -- ---------------------------------------------------------------- sources
@@ -976,8 +917,8 @@ end
 -- FLIGHT_CAP, in wakeup after the load that counted them (rare: once per
 -- 500 flights). It used to be counted by reading the whole file first.
 local function trimFlightsFile()
-  local lines = readLines("flights")
-  if #lines <= FLIGHT_CAP + 500 then return end
+  local lines = files.linesToEdit("flights")
+  if not lines or #lines <= FLIGHT_CAP + 500 then return end     -- unreadable: after the next load
   local kept = {}
   for i = #lines - FLIGHT_CAP + 1, #lines do kept[#kept + 1] = lines[i] end
   lines = nil
@@ -1009,10 +950,45 @@ local function memRow()
   end
 end
 
+-- A file that can't be read is tried again once a second for as long as it
+-- takes (S.load stays set, flights wait in S.held). One that is missing is
+-- given MISSING_TRIES before "there is none" is believed, or BLANK_TRIES when
+-- none of this mode's files is there: a fresh install, surely.
+local MISSING_TRIES, BLANK_TRIES = 5, 2
+
+local function startLoad(stage, tries)
+  if S.load and S.load.close then S.load.close() end     -- a load restarted half way
+  S.load = { stage = stage, tries = tries or 0, retryAt = tries and os.time() + 1 or nil }
+end
+
+local function isBlank()
+  for _, base in ipairs({ "flights", "badges", "config" }) do
+    if files.fileInfo(files.path(base)) then return false end
+  end
+  return true
+end
+
+-- The first step after power-up: is the card there, was a rewrite cut off,
+-- and what are the settings?
+local function cardStep(ld)
+  if S.dir and S.diagCount == nil then S.diagCount = files.countLines("diag") end
+  if S.dir and not files.recoverTmp() and ld.tries < MISSING_TRIES then
+    readFailed("flights", "card", "leftover")
+    startLoad("card", ld.tries + 1)
+    return
+  end
+  loadConfig()
+  core.resolveRxSource()                             -- its name comes from the settings
+  startLoad("badges")
+end
+
 local function bootLoadStep()
   local ld = S.load
-  if not ld then return end
+  if ld.retryAt and os.time() < ld.retryAt then return end
+  ld.retryAt = nil
+  if ld.stage == "card" then cardStep(ld) return end
   if not ld.next then                                -- open a file: this wakeup's slice
+    if S.dir and not files.flush(ld.stage) then ld.retryAt = os.time() + 1 return end
     if ld.stage == "badges" then
       ld.next, ld.close, ld.failed = openLines("badges")
       ld.B, ld.sys = newBadgeState(), S.cfg.units
@@ -1025,18 +1001,23 @@ local function bootLoadStep()
   for _ = 1, LOAD_SLICE do
     local line = ld.next()
     if not line then
-      -- a file that failed part way loads as nothing, as the whole-file
-      -- read did, never as half a log
-      if ld.failed and ld.failed() then
-        if ld.stage == "badges" then ld.B = newBadgeState() else ld.st = newFlightLoad() end
-        diag("io_error", "load " .. ld.stage)
+      local why = ld.failed()
+      if why == "missing" and (ld.tries >= MISSING_TRIES or ld.tries >= BLANK_TRIES and isBlank()) then
+        files.touch(ld.stage)
+        why = false
+      end
+      if why then                                    -- never a part of a log, and never none in place of one
+        if why ~= "missing" then readFailed("flights", ld.stage, why) end
+        startLoad(ld.stage, ld.tries + 1)
+        return
       end
       if ld.stage == "badges" then
-        S.B = ld.B
-        ld.stage, ld.next = "flights", nil
+        S.B, S.badgesIn = ld.B, true
+        startLoad("flights")
       else
         finishFlights(ld.st)
         S.load = nil
+        readWorked("flights")
         memRow()
       end
       return
@@ -1047,18 +1028,11 @@ end
 
 function core.loading() return S.load ~= nil end
 
--- Anything that reloads directly (erase, seed, purge, units, model switch)
--- first drops a boot load still in progress and reloads both files at once,
--- so a half-finished load can never overwrite newer data.
-local function closeLoad()
-  if S.load and S.load.close then S.load.close() end
-end
-
 -- Erase, samples, a purge and a unit change start the load over; it runs in
--- wakeup like the one after power-up.
+-- wakeup like the one after power-up. Before the card has been looked at there
+-- is nothing to start over.
 local function reload()
-  closeLoad()
-  S.load = { stage = "badges" }
+  if not (S.load and S.load.stage == "card") then startLoad("badges") end
 end
 
 function core.history() return S.history end
@@ -1066,17 +1040,19 @@ function core.history() return S.history end
 -- Sample data is flagged seed=1 and disappears the moment a real flight lands.
 local function purgeSeed()
   if not S.hasSeed then return end           -- nothing is read in flight unless samples were added
-  S.hasSeed = false
-  local any = false
-  for _, base in ipairs({ "flights", "badges" }) do
-    local rows, kept, col = readRows(base), {}, (base == "flights") and 13 or 9
-    for _, r in ipairs(rows) do
-      if r[col] == "1" then any = true else kept[#kept + 1] = r end
+  local fl = files.linesToEdit("flights")
+  local ba = fl and files.linesToEdit("badges")
+  if not ba then return end                  -- the samples stay until the next flight
+  local function real(lines, col)
+    local kept = {}
+    for _, l in ipairs(lines) do
+      if splitLine(l)[col] ~= "1" then kept[#kept + 1] = l end
     end
-    if #kept ~= #rows then rewrite(base, kept) end
+    return kept
   end
-  if any then reload() end
-  return any
+  if not files.saveBoth("flights", real(fl, 13), "badges", real(ba, 9)) then return end
+  S.hasSeed = false
+  reload()
 end
 
 -- ---------------------------------------------------------------- flight lifecycle
@@ -1123,6 +1099,7 @@ local function graphPoints(piv, dur, maxAlt)
   return table.concat(out, "|")
 end
 
+local scoreFlight
 local function closeFlight(reason, endT)
   local F = S.F
   S.F = nil
@@ -1134,7 +1111,20 @@ local function closeFlight(reason, endT)
     return
   end
   if not F.launchFrozen then F.launchFrozen = true; F.piv = { { t = F.launchPeakT, a = F.launchPeak } } end
+  -- Badges and records are judged against what is on the card, so a flight that
+  -- lands while that is loading or can't be read waits (pollHeld). Lost only if
+  -- the radio is switched off first.
+  local done = { F = F, dur = dur, ts = os.time(), model = S.model, reason = reason }
+  if S.load or S.cfgPending then
+    S.held[#S.held + 1] = done
+    diag("held", string.format("max=%d dur=%d waiting=%d", core.round(F.maxAlt), dur, #S.held))
+    return
+  end
+  scoreFlight(done)
+end
 
+scoreFlight = function(done)
+  local F, dur, now = done.F, done.dur, done.ts
   local l = L()
   local seq = {}
   for i = 1, #F.piv do seq[i] = F.piv[i] end
@@ -1160,25 +1150,20 @@ local function closeFlight(reason, endT)
     end
   end
 
-  -- A load in progress (boot, climb change, trim) starts over: its reader
-  -- must not stay open on a file being appended, and the result it would
-  -- swap in has not seen this flight.
-  if S.load then closeLoad(); S.load = { stage = "badges" } end
-  local now = os.time()
-  local flight = { ts = now, model = S.model, sys = S.cfg.units, launch = F.launchPeak, max = F.maxAlt,
+  local flight = { ts = now, model = done.model, sys = S.cfg.units, launch = F.launchPeak, max = F.maxAlt,
                    dur = dur, above = F.above, climbs = #gains, best = best, nice = nice,
                    points = graphPoints(piv, dur, F.maxAlt), badges = encodeBadges(items), seed = false }
-  appendRow("flights", { tostring(now), S.model, flight.sys, tostring(core.round(flight.launch)),
+  appendRow("flights", { tostring(now), done.model, flight.sys, tostring(core.round(flight.launch)),
     tostring(core.round(flight.max)), tostring(dur), tostring(flight.above), tostring(flight.climbs),
     tostring(core.round(best)), nice and "1" or "0", flight.points, flight.badges, "" })
   for _, it in ipairs(items) do
     local row = { S.cfg.units, it.fam, it.kind, tostring(it.val), tostring(it.exact), tostring(now),
-                  S.model, it.extra or "", "" }
+                  done.model, it.extra or "", "" }
     appendRow("badges", row)
     applyBadgeRow(S.B, row)
   end
   diag("flight", string.format("max=%d launch=%d dur=%d climbs=%d nice=%s badges=%d via=%s",
-    core.round(F.maxAlt), core.round(F.launchPeak), dur, #gains, tostring(nice), #items, reason))
+    core.round(F.maxAlt), core.round(F.launchPeak), dur, #gains, tostring(nice), #items, done.reason))
 
   S.last = flight
   accFlight(flight)
@@ -1189,6 +1174,13 @@ local function closeFlight(reason, endT)
     if host.shows("nf") then S.recap = flight end
     S.alertAt = os.time() + ALERT_DELAY_SEC        -- the alert waits in REAL seconds
   end
+end
+
+local function pollHeld()
+  if #S.held == 0 or S.load or S.cfgPending or S.F or S.armed then return end
+  local ok, err = pcall(scoreFlight, S.held[1])
+  table.remove(S.held, 1)
+  if not ok then diag("error", "held flight " .. tostring(err)) end
 end
 
 function core.dismissRecap() S.recap = nil; S.alertAt = nil end
@@ -1228,7 +1220,7 @@ local function sampleFlight(F, now, alt, fm, dt)
     if alt > GROUND_FT then F.lastHighT = now; F.lowSince = nil
     elseif F.launchFrozen then F.lowSince = F.lowSince or now end
   end
-  local items = badgeItems(achievements(F, t))
+  local items = S.badgesIn and badgeItems(achievements(F, t)) or {}
   local RANK = { first = 1, rep = 2, rec = 3 }
   local newest
   for _, it in ipairs(items) do
@@ -1622,7 +1614,9 @@ function core.seedDemo()
 end
 
 function core.erase()
-  rewrite("flights", {}); rewrite("badges", {})
+  if S.readFail then return refuse("read") end
+  if S.dir and not files.saveBoth("flights", {}, "badges", {}) then return refuse("write") end
+  S.unsaved.flights, S.unsaved.badges = nil, nil
   S.hasSeed = false
   reload()
   S.recap = nil
@@ -1662,16 +1656,19 @@ function core.init()
   if S.ready then return end
   S.bootAt = os.time()
   S.dir = resolveDir()
-  if not S.dir then S.ioError = NO_DIR_ERROR end
+  if not S.dir then S.ioError = files.NO_DIR end
   S.model = modelName()
-  if S.dir and S.diagCount == nil then S.diagCount = countLines("diag") end
-  loadConfig()
+  S.cfg = defaults(host.units())                   -- the saved ones come with the first load step
+  S.cfg.theme = host.theme()
+  S.cfgBase, S.cfgPending = {}, S.model
+  for k, v in pairs(S.cfg) do S.cfgBase[k] = v end
+  S.cfgRetryAt = os.time() + 3600                  -- cardStep reads them, not pollConfig
   resolveSources()
   -- empty data until the boot load (wakeup) fills it, never nil
   S.B, S.history, S.today, S.last = newBadgeState(), {}, nil, nil
   S.acc = { planes = {}, order = {}, climb = (S.cfg and S.cfg.climb) or L().climb }
-  closeLoad()                                      -- an init again mid-load drops that file
-  S.load = { stage = "badges" }
+  S.badgesIn = false
+  startLoad("card")                                -- an init again mid-load drops that file
   S.ready = true
   S.bootRowAt = os.time() + 1
   S.bootRowTries = 0
@@ -1706,8 +1703,9 @@ function core.wakeup()
     resolveSources()
   end
 
-  if S.bootRowAt and now >= S.bootRowAt then
-    local ok = diag("boot", "v" .. core.VERSION .. " " .. sourcesSummary())
+  if S.bootRowAt and now >= S.bootRowAt and not (S.load and S.load.stage == "card") then
+    local ok = diag("boot", "v" .. core.VERSION .. " " .. sourcesSummary()
+      .. (S.recovered and " recovered=" .. S.recovered or ""))
     S.bootRowTries = S.bootRowTries + 1
     if ok or S.bootRowTries >= 30 then S.bootRowAt = nil else S.bootRowAt = now + 1 end
   end
@@ -1724,9 +1722,12 @@ function core.wakeup()
   end
   if S.reloadFlights and not S.load and not S.F then
     S.reloadFlights = nil
-    S.load = { stage = "flights" }
+    startLoad("flights")
   end
   if S.load and not S.hold then bootLoadStep() end
+  files.pollUnsaved()
+  pollConfig()
+  pollHeld()
   pollFlight(clock())
 
   if S.alertAt and now >= S.alertAt then

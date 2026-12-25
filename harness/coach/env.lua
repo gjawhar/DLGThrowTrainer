@@ -245,7 +245,11 @@ end
 function data(name) return FS.files["/scripts/DLGCoach/Files/" .. name] end
 function put(name, text) FS.files["/scripts/DLGCoach/Files/" .. name] = text end
 function old(app, name, text) FS.files["/scripts/" .. app .. "/Files/" .. name] = text end
-function lines(text) local _, n = (text or ""):gsub("\n", "") return n end
+function lines(text)                         -- data rows: "# end" closes a rewritten file
+  local n = 0
+  for l in (text or ""):gmatch("[^\n]+") do if l:sub(1, 1) ~= "#" then n = n + 1 end end
+  return n
+end
 
 -- Powers the radio on: a new Lua state would run main.lua again, so the app is
 -- loaded afresh; the card keeps what it had.

@@ -195,13 +195,6 @@ local STEPS = {
   settings = function()
     settings = load("settings.lua", host)
     asking = set.day ~= today()
-    -- one voltage sensor for both modes: a pilot who had picked one in only
-    -- one of the two apps keeps that pick
-    local a, b = tt.rxSensorName(), nf.rxSensorName()
-    if a ~= b then
-      if a == "RxBatt" then tt.S.cfg.rxSensor = b; tt.resolveRxSource()
-      else nf.S.cfg.rxSensor = a; nf.resolveRxSource() end
-    end
     if host.imported then log("import", host.imported) end
     loadMode(set.mode)
   end,
@@ -290,6 +283,20 @@ local function followModel()
   end
 end
 
+-- One voltage sensor for both modes: a pilot who had picked one for this plane
+-- in only one of the two apps keeps that pick. In memory; choosing a source in
+-- settings writes it for both.
+local rxFor
+local function shareRxSensor()
+  local name = tt.S.name
+  if rxFor == name or not tt.S.gid or tt.S.cfgPending or nf.S.cfgPending or nf.S.model == nil then return end
+  rxFor = name
+  local a, b = tt.rxSensorName(), nf.rxSensorName()
+  if a == b then return end
+  if a == "RxBatt" then tt.S.cfg.rxSensor = b; tt.resolveRxSource()
+  else nf.S.cfg.rxSensor = a; nf.resolveRxSource() end
+end
+
 local waitingSaid
 local function applyRequests(widget)
   if not (want or wantUnits) then waitingSaid = nil return end
@@ -341,6 +348,7 @@ function host.wakeup(widget)
   if stage ~= "ready" then return end
 
   if host.setRetryAt and os.time() >= host.setRetryAt and not inFlight() then saveSet() end
+  shareRxSensor()
   if asking and (tt.S.sessionLaunches > 0 or #tt.S.held > 0 or (nf.S.F and nf.S.F.maxAlt >= MIN_FLIGHT_FT)) then
     answer(set.mode)
   end
