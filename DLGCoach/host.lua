@@ -31,6 +31,13 @@ local rebuildForm = false
 
 -- ---------------------------------------------------------------- shared settings
 
+-- Has this moment come? Also when the clock was set back in the meantime.
+function host.due(t)
+  local now = os.time()
+  return not t or now >= t or t - now > 10
+end
+local due = host.due
+
 function host.units() return set.units or "ft" end
 function host.theme() return set.theme or 2 end
 function host.name(mode) return MODES[mode] end
@@ -44,7 +51,7 @@ function host.shows(mode) return (want or set.mode) == mode end
 -- only adds. `saved` is what the file says; a value the pilot chose while it
 -- couldn't be read differs from it and is kept.
 local SHARED = { "mode", "day", "units", "theme" }
-local setFiles                      -- coach.csv through files.lua, like every other file
+local setFiles, setS                -- coach.csv through files.lua, like every other file; and its state
 local saved = { mode = set.mode }
 local setUnread = false             -- it couldn't be read yet
 
@@ -58,19 +65,34 @@ local function saveSet()
   end
 end
 
--- False (and why) when it can't be read.
+-- Reads SET_SLICE lines a call (a row a day adds up). False (and why) when it
+-- can't be read, nil when there is more to come.
+local SET_SLICE = 100
+local setRead                       -- the read in progress
 local function readSet()
+  setUnread = true
   host.setRetryAt = os.time() + 5
-  local rows, why = nil, "unsaved"
-  if setFiles.flush("coach") then rows, why = setFiles.readRows("coach") end
-  setUnread = not rows
-  if not rows then return false, why end
-  local file = {}
-  for _, r in ipairs(rows) do
-    local k, v = r[1], r[2]
+  local r = setRead or { file = {} }
+  if not setRead then r.next, r.close, r.failed = setFiles.openLines("coach") end
+  setRead = nil
+  local file = r.file
+  local function take(line)
+    if string.sub(line, -#setFiles.TORN) == setFiles.TORN then return end
+    local k, v = string.match(line, "^(%a+),([^,]*)")
     if k == "mode" and MODES[v] or k == "day" or k == "units" and (v == "ft" or v == "m") then file[k] = v
     elseif k == "theme" and tonumber(v) then file.theme = tonumber(v) end
   end
+  local more = true
+  for _ = 1, SET_SLICE do
+    local line = r.next()
+    if not line then more = false break end
+    take(line)
+  end
+  if more then setRead, host.setRetryAt = r, 0 return nil end
+  local why = r.failed()
+  if why and why ~= "missing" then return false, why end
+  for _, line in ipairs(setS.unsaved.coach or {}) do take(line) end      -- still waiting to be saved
+  setUnread = false
   for _, k in ipairs(SHARED) do
     if set[k] == saved[k] and file[k] ~= nil then set[k] = file[k] end
     saved[k] = file[k]
@@ -137,19 +159,27 @@ local function load(file, ...)
   return f(...)
 end
 
+-- The folder that takes a write, or else the one that has this app's files: a
+-- card that can be read but not written still shows everything.
 local function findFolder()
-  for _, d in ipairs({ "/scripts/" .. APP.FOLDER .. "/Files/", "SCRIPTS:/" .. APP.FOLDER .. "/Files/", "Files/" }) do
-    local f = io.open(d .. "probe.tmp", "w")
-    if f then
-      f:write("x"); f:close()
+  local places = { "/scripts/" .. APP.FOLDER .. "/Files/", "SCRIPTS:/" .. APP.FOLDER .. "/Files/", "Files/" }
+  for _, d in ipairs(places) do
+    local ok, f = pcall(io.open, d .. "probe.tmp", "w")
+    if ok and f then
+      local wrote, r, err = pcall(f.write, f, "x")
+      pcall(f.close, f)
       if os.remove then
         pcall(os.remove, d .. "probe.tmp")
         -- does this firmware say when there simply is no such file? (files.lua)
-        local ok, none, err = pcall(io.open, d .. "none.tmp", "r")
-        host.errSays = ok and not none and type(err) == "string" and string.find(err, "No such file", 1, true) ~= nil
+        local asked, none, text = pcall(io.open, d .. "none.tmp", "r")
+        host.errSays = asked and not none and type(text) == "string" and string.find(text, "No such file", 1, true) ~= nil
       end
-      return d
+      if wrote and r ~= false and err == nil then return d end
     end
+  end
+  for _, d in ipairs(places) do
+    local ok, f = pcall(io.open, d .. "imported.csv", "r")
+    if ok and f then pcall(f.close, f) return d end
   end
 end
 
@@ -178,10 +208,13 @@ local STEPS = {
   end,
   files = function()
     host.files = host.files or load("files.lua")
-    setFiles = host.files({ dir = host.dir, errSays = host.errSays }, { bases = { "coach" }, noun = "settings",
+    setS = setS or { dir = host.dir, errSays = host.errSays }
+    setS.dir = host.dir
+    setFiles = setFiles or host.files(setS, { bases = { "coach" }, noun = "settings",
       who = function() return "" end, setStatus = function() end, log = function(...) return host.log(...) end })
     if host.dir then
       local ok, why = readSet()
+      if ok == nil then return end
       -- gone after the first run is odd, but costs no more than one question
       local odd = why == "missing" and tries < 2 and setFiles.fileInfo(host.dir .. "imported.csv")
       if odd or not ok and tries < TRIES then again() return end
@@ -339,7 +372,7 @@ end
 
 function host.wakeup(widget)
   if stage ~= "ready" then
-    if not host.retryAt or os.time() >= host.retryAt then step() end
+    if due(host.retryAt) then step() end
     lcd.invalidate()
   end
   followModel()
@@ -357,13 +390,13 @@ function host.wakeup(widget)
   if stage ~= "ready" then return end
 
   if not inFlight() then
-    if not host.dir and os.time() >= (host.dirRetryAt or 0) then
+    if not host.dir and due(host.dirRetryAt) then
       host.dirRetryAt = os.time() + 5
       host.dir = findFolder()
       if host.dir then late, stage = true, "files" return end
     end
     if host.dir then setFiles.pollUnsaved() end
-    if setUnread and os.time() >= host.setRetryAt then readSet() end
+    if setUnread and due(host.setRetryAt) then readSet() end
   end
   shareRxSensor()
   if asking and (tt.S.sessionLaunches > 0 or #tt.S.held > 0 or (nf.S.F and nf.S.F.maxAlt >= MIN_FLIGHT_FT)) then

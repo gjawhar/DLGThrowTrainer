@@ -100,6 +100,27 @@ FS.fault = function(p, m) if p:find("nf_badges") and m == "r" then return "open"
 flight(200); run(5); healthy(); run(5)
 check(body("nf_flights.csv"):sub(1, #F0) == F0, "samples that can't be cleared cost no real flight")
 
+local function count() local n = 0; for _, p in ipairs(c.S.acc.order) do n = n + p.throws end return n end
+card(); FS.fault = function(_, m) if m == "a" or m == "w" or m == "writing" then return m == "writing" and "write" or "open" end end
+boot(); flight(512); c.S.cfg.niceHeight = 320; c.saveConfig(); run(3); SIM.name = "Whip Tail"; run(6)
+check(count() == OLD + 1 and c.S.cfg.niceHeight == 320 and c.S.cfg.rxSensor == "ADC2" and c.status() == "can't save flights - retrying", "a card that reads but can't be written: everything shows, and the new flight")
+c.S.cfg.climb = 77; c.saveConfig(); c.S.reloadFlights = true; run(8)
+check(count() == OLD + 1 and c.S.B.perModel["Bull Nose"], "  also when the log is read again")
+healthy(); run(6); check(lines(data("nf_flights.csv")) == OLD + 1 and data("nf_config.csv"):find("climb,77"), "  and all is saved once it can be")
+SIM.name = "Bull Nose"; boot(); run(8); check(count() == OLD + 1 and c.S.cfg.niceHeight == 320 and c.S.cfg.climb == 77, "  for good")
+card(); local long = {}
+for i = 1, 400 do long[i] = "*,niceHeight," .. (300 + i) end
+put("nf_config.csv", data("nf_config.csv") .. table.concat(long, "\n") .. "\n"); boot(); run(6)
+check(count() == OLD and c.S.cfg.niceHeight == 700 and not c.S.cfgPending, "400 setting changes on file are read in pieces")
+SIM.name = "Whip Tail"; c.wakeup(); check(c.S.cfg.niceHeight == 700 and c.S.cfg.rxSensor ~= "ADC2", "  another plane keeps the pilot's heights meanwhile")
+c.S.cfg.stale = 7; c.saveConfig(); run(6)
+check(c.S.cfg.rxSensor == "ADC2" and c.S.cfg.stale == 7 and data("nf_config.csv"):find("stale,7"), "  gets its own sensor, and a change made meanwhile is kept")
+card(); put("nf_config.csv", "*,niceHeight,90\n*,units,m\n*,niceHeight,120\n*,units,ft\n*,climb,60\n"); boot(); run(4)
+check(c.S.cfg.niceHeight == 300 and c.S.cfg.climb == 60, "heights typed in metres don't count in feet: " .. c.S.cfg.niceHeight)
+card(); boot(); FS.fault = function(p, m) if p:find("nf_flights") and m == "a" then return "open" end end
+flight(512); NOW = NOW - 5000; healthy(); run(4)
+check(lines(data("nf_flights.csv")) == OLD + 1, "the clock set back doesn't stop a waiting flight from being saved")
+
 print("\n-- one fault at every file call, and power-off at every file call")
 for _, mode in ipairs({ "normal", "no rename", "no stat" }) do
   local rename = os.rename

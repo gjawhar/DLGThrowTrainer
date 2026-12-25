@@ -17,6 +17,12 @@ return function(S, opts)
 
 S.seen, S.torn, S.unsaved, S.statOk, S.unsure = {}, {}, {}, false, 0
 
+-- Has this moment come? Also when the clock was set back in the meantime.
+local function due(t)
+  local now = os.time()
+  return not t or now >= t or t - now > 10
+end
+
 -- nil whatever way this firmware says no: some calls raise instead.
 local function fopen(p, mode)
   local ok, f = pcall(io.open, p, mode)
@@ -88,7 +94,8 @@ local TORN = "#torn"
 local function logCut(commas)
   return function(line)
     local _, n = string.gsub(line, ",", "")
-    return n >= commas and string.sub(line, -1) == "," and "\n" or TORN .. "\n"
+    local whole = n >= commas and string.sub(line, -1) == "," or n == commas - 1 and string.sub(line, -3) == ",ok"
+    return whole and "\n" or TORN .. "\n"
   end
 end
 local CUT = {
@@ -106,8 +113,9 @@ local function fileInfo(p)
   if os.stat then
     local ok, st = pcall(os.stat, p)
     if ok and st then
-      S.statOk = true
-      return true, type(st) == "table" and tonumber(st.size) or nil
+      local size = type(st) == "table" and tonumber(st.size) or nil
+      if size then S.statOk = true end
+      return true, size
     end
   end
   local ok, f, err = pcall(io.open, p, "r")
@@ -148,7 +156,11 @@ local function openLines(base)
         local last = rest                           -- the last line, without its newline
         rest, qi, qn = "", 1, 0
         S.torn[base] = CUT[base](last)
-        if S.torn[base] == "\n" then return last end
+        if S.torn[base] == "\n" then
+          local q = S.unsaved[base]
+          if q and q[1] == last then S.torn[base] = TORN .. "\n" end     -- will be saved again
+          return last
+        end
       else
         local ok, chunk = pcall(function() return f:read(CHUNK) end)
         if not ok then
@@ -227,7 +239,7 @@ local diag
 local function appendLine(base, line)
   local p = path(base)
   local there, before = fileInfo(p)
-  if there == false then before = 0 end
+  if there == false and not S.seen[base] then before = 0 end
   local f = fopen(p, "a")
   if not f then return false end
   local text = (S.torn[base] or "") .. line .. "\n"
@@ -236,7 +248,7 @@ local function appendLine(base, line)
   local _, after = fileInfo(p)
   if before and after then                  -- the sizes know better than the calls
     if after == before then return false end        -- nothing landed
-    ok, S.unsure = after >= before + #text, 0
+    ok, S.unsure = after == before + #text, 0
   else
     -- Not known: say it failed. If it did land, the second copy of the line is
     -- passed over when the log is read. (Three times, then believe the calls.)
@@ -266,7 +278,7 @@ local function append(base, line)
   local q = S.unsaved[base] or {}
   S.unsaved[base] = q
   q[#q + 1] = line
-  if #q > 1 and os.time() < (S.unsavedAt or 0) then return false end
+  if #q > 1 and not due(S.unsavedAt) then return false end
   S.unsavedAt = os.time() + 1
   if flush(base) then return true end
   S.unsavedSince = S.unsavedSince or os.time()
@@ -277,10 +289,12 @@ local function appendRow(base, fields) return append(base, table.concat(fields, 
 
 local function pollUnsaved()
   if not next(S.unsaved) then S.unsavedSince = nil return end
-  if os.time() < (S.unsavedAt or 0) then return end
+  if not due(S.unsavedAt) then return end
   S.unsavedAt = os.time() + 1
   for _, base in ipairs(opts.bases) do
-    local n = S.unsaved[base] and #S.unsaved[base]
+    -- not while it is being read a slice at a time: the reader adds these itself
+    local busy = S.load and S.load.next and S.load.stage == base or base == "config" and S.cfgRead
+    local n = not busy and S.unsaved[base] and #S.unsaved[base]
     if n and flush(base) then diag("io_back", string.format("saved %d %s late", n, base)) end
   end
 end
@@ -408,7 +422,7 @@ local function readWorked(what)
   S.readFail = nil
 end
 
-return { splitLine = splitLine, openLines = openLines, readRows = readRows, countLines = countLines,
+return { due = due, splitLine = splitLine, openLines = openLines, readRows = readRows, countLines = countLines,
          fileInfo = fileInfo, path = path, appendLine = appendLine, flush = flush, append = append,
          appendRow = appendRow, pollUnsaved = pollUnsaved, trimDiag = trimDiag, refuse = refuse, diag = diag,
          touch = touch, readFailed = readFailed, readWorked = readWorked, TORN = TORN,

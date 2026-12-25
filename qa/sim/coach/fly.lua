@@ -24,7 +24,8 @@ local function readings()
     return tostring(a and b) .. "/" .. tostring(c and d)
   end
   say("mode", v({ category = CATEGORY_FLIGHT, member = 0 }), "alt", v({ category = CATEGORY_TELEMETRY_SENSOR, name = "Altitude" }),
-      "launch", v({ category = CATEGORY_LOGIC_SWITCH, name = "MOM_LAUNCH" }), "stick", v({ category = CATEGORY_ANALOG, member = 0 }),
+      "launch", v({ category = CATEGORY_LOGIC_SWITCH, name = "MOM_LAUNCH" }), "sticks", v({ category = CATEGORY_ANALOG, member = 0 }), v({ category = CATEGORY_ANALOG, member = 1 }), v({ category = CATEGORY_ANALOG, member = 2 }),
+      "zoom", v({ category = CATEGORY_LOGIC_SWITCH, name = "ZOOM_MODE" }), "landing", v({ category = CATEGORY_LOGIC_SWITCH, name = "LANDING_MODE" }),
       "rx", v({ category = CATEGORY_TELEMETRY_SENSOR, name = "RxBatt" }))
 end
 local function memory(where)
@@ -39,12 +40,13 @@ local function fly(height, top, seconds, mid)
   alt = 0; simulator.setAnalog(0, 100); frames(2); readings()
   simulator.setAnalog(1, 100); simulator.setAnalog(0, 0)
   for i = 1, 10 do alt = height * i / 10; frames(0.2) end
+  readings()
   simulator.setAnalog(1, 0); frames(5)
   for i = 1, 10 do alt = height + (top - height) * i / 10; frames(seconds / 20) end
   readings()
   if mid then mid() end
   for i = 1, 10 do alt = top * (1 - i / 10); frames(seconds / 20) end
-  simulator.setAnalog(2, 100); frames(4); simulator.setAnalog(2, 0); frames(2)
+  simulator.setAnalog(2, 100); frames(2); readings(); frames(3); simulator.setAnalog(2, 0); frames(2)
 end
 for i = 0, 2 do simulator.setAnalog(i, 0) end
 PARTS = {
@@ -53,13 +55,14 @@ PARTS = {
   flight = function() fly(35, 130, 60, function() shot("3-in-the-air") end); shot("4-recap"); frames(12); memory("after a flight") end,
   switch = function()
     simulator.press("FS4"); frames(3); shot("5-settings")
-    simulator.press("ENTER"); frames(4); shot("6-throw-trainer")
+    -- the first ENTER gives the page Ethos's focus (it has none yet), the next one presses the button
+    simulator.press("ENTER"); frames(1); simulator.press("ENTER"); frames(4); shot("6-throw-trainer")
   end,
   inair = function()
     fly(40, 60, 30, function()
-      simulator.press("FS4"); frames(2); simulator.press("ENTER"); frames(2); shot("7-asked-in-the-air")
+      simulator.press("FS4"); frames(2); simulator.press("ENTER"); frames(1); simulator.press("ENTER"); frames(2); shot("7-asked-in-the-air")
     end)
-    frames(6); shot("8-opened-after-landing"); memory("after switching")
+    frames(24); shot("8-opened-after-landing"); memory("after switching")
   end,
   again = function() frames(30); shot("9-same-day-restart"); memory("restart") end,
   half = function() frames(6); shot("10-half") end,

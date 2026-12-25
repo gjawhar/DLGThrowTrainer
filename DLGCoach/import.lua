@@ -148,7 +148,7 @@ end
 
 -- Called once a wakeup; true when the app can start.
 function import.step(set)
-  if os.time() < nextTry then return false end
+  if not host.due(nextTry) then return false end
   if state == "marker" then
     if info(host.dir .. "imported.csv") then return true end
     markerTries = markerTries + 1

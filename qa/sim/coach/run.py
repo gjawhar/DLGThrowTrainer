@@ -154,6 +154,9 @@ try:
         note(name + " fields " + json.dumps(extra) + ": " + json.dumps(r)[:200])
     log(); LOG.clear()                      # those refusals are this script's own
 
+    def mode():                             # coach.csv is a list of changes: the last row counts
+        return (re.findall(r"^mode,(\w+)", read("/scripts/DLGCoach/Files/coach.csv") or "", re.M) or [None])[-1]
+
     if WHAT == "coach":
         apply([KEY["DLGCoach"]], "full_screen")
         macro("start")
@@ -168,14 +171,15 @@ try:
         nf1, tt1 = len(rows(read(F + "nf_flights.csv"))), len(rows(read(F + "tt_launches.csv")))
         note("last flight: " + str((rows(read(F + "nf_flights.csv")) or [""])[-1]) + "   last throw: " + str((rows(read(F + "tt_launches.csv")) or [""])[-1]))
         check(nf1 == nf0 + 1 and tt1 == tt0 + 1, f"one flight in both logs (flights {nf0}->{nf1}, throws {tt0}->{tt1})")
+        check(mode() == "nf", "the question's answer is saved")
         macro("switch")
-        check("mode,tt" in (read(F + "coach.csv") or ""), "settings switch to Throw Trainer")
+        check(mode() == "tt", "settings switch to Throw Trainer")
         macro("inair")
-        check("mode,nf" in (read(F + "coach.csv") or ""), "a switch asked for in the air happens after landing")
+        check(mode() == "nf", "a switch asked for in the air happens after landing")
         nf2, tt2 = len(rows(read(F + "nf_flights.csv"))), len(rows(read(F + "tt_launches.csv")))
         check(nf2 == nf1 + 1 and tt2 == tt1 + 1, f"and that flight is in both logs ({nf2}, {tt2})")
         cmd("reload", "all"); settle(); macro("again")
-        check("mode,nf" in (read(F + "coach.csv") or ""), "a restart keeps the mode")
+        check(mode() == "nf", "a restart keeps the mode")
         apply([KEY["DLGCoach"]] * 2, "2x1"); macro("half")
         changed = [os.path.relpath(p, CARD) for p, b in before.items() if open(p, "rb").read() != b]
         check(not changed, "the old apps' files are untouched " + str(changed))

@@ -489,6 +489,28 @@ scenario("coach.csv can't be read", function()
   boot(); check(HOST.mode() == "tt" and HOST.theme() == 1, "and after a restart")
 end)
 
+scenario("years of rows in coach.csv", function()
+  oldFiles(); boot("tt")
+  local rows = {}
+  for i = 1, 900 do rows[i] = "day," .. 20270000 + i end
+  put("coach.csv", table.concat(rows, "\n") .. "\nmode,nf\ntheme,1\n"); powerOn(); tick(20)
+  check(hostUp("stage") == "ready" and HOST.mode() == "nf" and HOST.theme() == 1, "read in pieces, the last one counts")
+end)
+
+scenario("a card that can be read but not written", function()
+  oldFiles(); boot("tt")
+  FS.fault = function(p, m) if p:find("DLGCoach") and writes(p, m) then return m == "writing" and "write" or "open" end end
+  powerOn(); tick(25); press(1); tick(5)
+  local throws, before = #core("tt").S.launches, lines(data("nf_flights.csv"))
+  check(throws > 100 and #core("nf").S.acc.order > 0, "everything saved is on screen")
+  fly(114, 420, 40); tick(3)
+  check(#core("tt").S.launches == throws + 1 and lines(data("nf_flights.csv")) == before, "the new flight shows, unsaved")
+  check(select(2, core("tt").status()) and select(2, core("nf").status()), "and both modes say so")
+  FS.fault = nil; tick(8)
+  check(lines(data("nf_flights.csv")) == before + 1, "saved once the card takes it"); boot()
+  check(#core("tt").S.launches == throws + 1, "in both, after a restart")
+end)
+
 scenario("old files that end in the middle of a line", function()
   oldFiles()
   local p = "/scripts/ThrowTrn/Files/launches.csv"
