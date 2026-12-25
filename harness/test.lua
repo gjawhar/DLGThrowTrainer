@@ -484,7 +484,7 @@ SIM.altPeak = 95; SIM.call = 100; tick(); SIM.call = -100; tick()
 check(#core.S.launches == nB and lastDiag()[3] == "ignored", "callout pulse right after a model switch is ignored (" .. tostring(lastDiag()[4]) .. ")")
 tOff = tOff + 11; tick()
 model.id = function() return idsA end; model.name = function() return "DLG V220X" end; tick(); tick()
-tOff = tOff + 11; tick()
+tOff = tOff + 11; for _ = 1, 4 do tick() end          -- the log is in again
 
 print("\n-- sensor reset after the launch button: wait for the first packet instead of refusing")
 local nC = #core.S.launches
