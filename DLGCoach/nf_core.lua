@@ -65,7 +65,7 @@ local S = {
   status = nil, statusAt = 0,
   cfg = nil, model = "model",
   altSrc = nil, fmSrc = nil, rxBattSrc = nil, rxLowSrc = nil,
-  sensorUnit = "ft",
+  sensorUnit = "ft", clockShift = 0,
   prevFM = nil, armed = false, bootAt = 0,
   F = nil,            -- flight in progress
   last = nil,         -- last completed throw (nice or not)
@@ -136,11 +136,19 @@ local function timeScale()
   return n
 end
 core.timeScale = timeScale
-local function clock() return os.time() * timeScale() end
+local function clock() return (os.time() + S.clockShift) * timeScale() end
+
+-- The clock was set while flying: the flight clock goes on as if it hadn't been.
+local function followClock(now)
+  local was = S.lastTime or now
+  if S.F and (now < was or now > was + 60) then S.clockShift = S.clockShift + was - now
+  elseif not S.F then S.clockShift = 0 end
+  S.lastTime = now
+end
 
 function core.setStatus(text) S.status = text; S.statusAt = os.time() end
 -- Second value true: a fault, to be drawn in the warning colour.
-function core.status()
+function core.ownStatus()
   if S.status and os.time() - S.statusAt <= STATUS_SEC then return S.status end
   -- one slow read is not worth a warning: it says "loading" for the first 2 s
   local rf = S.readFail
@@ -155,6 +163,16 @@ function core.status()
   if S.ioError then return "storage: " .. S.ioError, true end
   if S.load then return "loading flight log" end
   return nil
+end
+
+-- What the status line says: a fault of the other mode's too, both record.
+function core.status()
+  local text, fault = core.ownStatus()
+  if not fault and not (S.status and os.time() - S.statusAt <= STATUS_SEC) then
+    local other = host.faultOf("tt")
+    if other then return other, true end
+  end
+  return text, fault
 end
 -- The log is there but can't be read: a screen must not claim "no flights yet".
 function core.logUnread() return S.readFail ~= nil and S.readFail.what == "flights" end
@@ -215,7 +233,7 @@ end
 
 local function writeConfig()
   S.cfgSaveAt = nil
-  if not S.dir or S.cfgRead or S.load and S.load.stage == "card" then return end   -- loadConfig saves it when it is done
+  if not S.dir or S.cfgRead or S.cfgPending and S.load and S.load.stage == "card" then return end   -- loadConfig saves it when it is done
   local c, was = S.cfg, S.cfgFile
   if c.units ~= was.units then
     appendRow("config", { "*", "units", c.units })
@@ -1089,7 +1107,7 @@ function core.history() return S.history end
 
 -- Sample data is flagged seed=1 and disappears the moment a real flight lands.
 local function purgeSeed()
-  if not S.hasSeed then return end           -- nothing is read in flight unless samples were added
+  if not S.hasSeed then return end
   append("flights", "#samples,,,")
   append("badges", "#samples,,,")
   S.hasSeed = false
@@ -1152,6 +1170,7 @@ local function closeFlight(reason, endT)
     return
   end
   if not F.launchFrozen then F.launchFrozen = true; F.piv = { { t = F.launchPeakT, a = F.launchPeak } } end
+  purgeSeed()                                          -- a real flight: the samples go
   -- Badges and records are judged against what is on the card, so a flight that
   -- lands while that is loading or can't be read waits (pollHeld). Lost only if
   -- the radio is switched off first.
@@ -1330,7 +1349,7 @@ local function pollFlight(now)
   if alt and alt > F.maxAlt then F.maxAlt = alt end
   -- sample data goes the moment a flight is genuinely a throw, so the
   -- mid-flight alerts and the recap judge it against real badges only
-  if not F.genuine and F.maxAlt >= MIN_THROW_FT then F.genuine = true; purgeSeed() end
+  if F.maxAlt >= MIN_THROW_FT then F.genuine = true end
 
   if not F.launchFrozen then
     if alt and alt > F.launchPeak then F.launchPeak, F.launchPeakT = alt, now - F.t0 end
@@ -1698,6 +1717,16 @@ function core.setUnits(units)
   reload()
 end
 
+-- The units were found out late (coach.csv couldn't be read until now): the
+-- settings and both logs are read again in them. Nothing is reset or saved.
+function core.unitsFound(units)
+  if S.cfg.units == units then return end
+  S.cfg.units = units
+  copyConfig()
+  S.cfgPending, S.cfgRetryAt = S.model, 0
+  reload()
+end
+
 -- ---------------------------------------------------------------- lifecycle
 
 local function modelName()
@@ -1734,6 +1763,8 @@ function core.wakeup()
     return
   end
   local now = os.time()
+
+  followClock(now)
 
   -- model switched in place: the flight in progress belongs to another plane
   local name = modelName()

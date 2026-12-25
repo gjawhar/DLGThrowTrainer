@@ -103,6 +103,7 @@ HOSTSTUB = { VERSION = "1.0.0", dir = "Files/", u = "ft", th = 2, show = "nf" }
 function HOSTSTUB.units() return HOSTSTUB.u or "ft" end
 function HOSTSTUB.sensorUnit(u) if not HOSTSTUB.u then HOSTSTUB.u = u end end
 function HOSTSTUB.theme() return HOSTSTUB.th end
+function HOSTSTUB.faultOf() end
 function HOSTSTUB.shows(m) return HOSTSTUB.show == m end
 HOSTSTUB.files = assert(loadfile("files.lua"))()
 local core   = assert(loadfile("nf_core.lua"))(HOSTSTUB)
@@ -522,6 +523,7 @@ do
   app.event(KEY_RTN_FIRST, nil, nil, EVT_KEY)
 end
 fly({ { 0, 0 }, { 4, 170 }, { 40, 450 }, { 80, 30 }, { 84, 4 } })
+loadAll()
 check(#core.history() == 1, "first genuine flight purges the samples")
 check(core.recordHeight() == 450 and badgeRow("peak", "first", 400), "and is judged against real badges only")
 core.dismissRecap()

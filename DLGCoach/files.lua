@@ -120,6 +120,10 @@ local function fileInfo(p)
   local ok, f, err = pcall(io.open, p, "r")
   if ok and f then pcall(f.close, f) return true end
   S.errSays = S.errSays or saysMissing(err)
+  if not S.errSays then             -- would this radio say so? Ask about one that surely isn't there
+    local asked, _, text = pcall(io.open, (S.dir or p) .. "none.tmp", "r")
+    S.errSays = asked and saysMissing(text)
+  end
   if S.errSays and not (ok and saysMissing(err)) then return nil end
   return false
 end

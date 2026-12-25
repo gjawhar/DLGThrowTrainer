@@ -31,6 +31,7 @@ HOSTSTUB = { VERSION = "1.0.0", dir = "Files/", errSays = true, files = assert(l
 function HOSTSTUB.units() return "ft" end
 function HOSTSTUB.sensorUnit() end
 function HOSTSTUB.theme() return 2 end
+function HOSTSTUB.faultOf() end
 function HOSTSTUB.shows() return true end
 
 -- FAULT(op, path) -> true makes that one call fail. Ops: stat, r, a, w (open),
@@ -333,6 +334,7 @@ for _, withStat in ipairs({ true, false }) do
   check(core.S.gid == "G2" and n() == 150 and #core.S.held == 1, "held throw is not given to the other plane")
   plane(1); run(); check(n() == 151, "  and is saved when its own plane is back")
   card(); boot(unreadable("launches.csv")); run(5); core.recordLaunch(141, "ft"); FAULT = NONE; now = now + 1; core.change()
+  check(#core.S.events == 0, "MARK while the log is still loading does nothing, and says so: " .. tostring(core.status())); run(); core.change()
   check(core.isArmed() and core.S.events[#core.S.events].grp > core.S.launches[n()].grp and last() == 141, "MARK right after the card is back: the waiting throw goes in the set before it")
   check(handles == 0, "no file handle left open (" .. handles .. ")")
 

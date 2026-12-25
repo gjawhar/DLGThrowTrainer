@@ -724,7 +724,12 @@ end
 -- log and then overwritten when the load ends. False when the log can't be
 -- read right now: the caller must then leave everything as it is. Assigned in
 -- "boot load".
-local ensureLoaded
+local ensureLoaded, stashThrows
+local function notNow()
+  if not S.load or S.readFail then return refuse() end
+  core.setStatus("still loading - try again in a moment")
+  return false
+end
 
 -- ---------------------------------------------------------------- grouping
 
@@ -806,6 +811,30 @@ local function index()
   return I
 end
 
+-- The newest throw is gone. Its set is looked through only when it was the best.
+local function dropLaunch(I, r)
+  local g = r.grp
+  I.nAll[g] = I.nAll[g] > 1 and I.nAll[g] - 1 or nil
+  if valid(r) then
+    I.counts[g] = I.counts[g] > 1 and I.counts[g] - 1 or nil
+    I.sums[g] = I.counts[g] and I.sums[g] - r.h or nil
+    I.n, I.sum = I.n - 1, I.sum - r.h
+    if r.h >= I.bests[g] then
+      local best
+      for i = #S.launches, 1, -1 do
+        local o = S.launches[i]
+        if o.grp < g then break end
+        if valid(o) and o.h > (best or -1) then best = o.h end
+      end
+      I.bests[g], I.best = best, nil
+      for _, h in pairs(I.bests) do if h > (I.best or -1) then I.best = h end end
+    end
+  end
+  local l, e = S.launches[#S.launches], S.events[#S.events]
+  I.cur = math.max(1, l and l.grp or 1, e and e.grp or 1)
+  indexReady(I)
+end
+
 -- Runs `change`, which takes away or joins sets from number `from` up (an undo,
 -- a cancelled mark): only those are counted again. The whole log would be 45k
 -- instructions with a season of throws, in one event or one paint.
@@ -820,7 +849,9 @@ local function reindexFrom(from, change)
     if S.events[e].type == "change" then I.nChange = I.nChange - 1 end
     e = e - 1
   end
-  for g = from, I.cur do I.nAll[g], I.counts[g], I.sums[g], I.bests[g], I.kind[g] = nil, nil, nil, nil, nil end
+  for g = from, I.cur do                   -- a set joined to the one before is added to it below
+    I.nAll[g], I.counts[g], I.sums[g], I.bests[g], I.kind[g] = nil, nil, nil, nil, nil
+  end
   local m, s = I.marks, I.setups
   while #m > 0 and m[#m] >= from do m[#m] = nil end
   while #s > 0 and s[#s].grp >= from do s[#s] = nil end
@@ -1081,7 +1112,7 @@ end
 function core.logUnread() return S.readFail ~= nil and S.readFail.what == "throws" end
 
 -- Second value true: a fault, to be drawn in the warning colour.
-function core.status()
+function core.ownStatus()
   if S.status and os.time() - (S.statusAt or 0) > STATUS_SEC then S.status = nil end
   if S.status then return S.status end
   -- one slow read or write is not worth a warning: 2 s are
@@ -1101,6 +1132,16 @@ function core.status()
   end
   if S.ioError then return "storage: " .. S.ioError, true end
   return S.load and "loading throw log" or nil
+end
+
+-- What the status line says: a fault of the other mode's too, both record.
+function core.status()
+  local text, fault = core.ownStatus()
+  if not fault and not S.status then
+    local other = host.faultOf("nf")
+    if other then return other, true end
+  end
+  return text, fault
 end
 
 -- ---------------------------------------------------------------- haptic
@@ -1234,7 +1275,7 @@ end
 -- glider the moment any seeded launch is found, which is safe here since
 -- a fresh/all-seed log can't have a real event to lose yet.
 function core.seedDemo(n, minHeight, maxHeight)
-  if not ensureLoaded() then return refuse() end
+  if not ensureLoaded() then return notNow() end
   if #S.launches > 0 then
     core.setStatus("erase real data first")
     return false
@@ -1314,12 +1355,12 @@ end
 -- One entry point for the key and the switch, so behaviour cannot depend on
 -- how CHANGE was triggered.
 function core.change()
-  if not ensureLoaded() then return refuse() end
+  if not ensureLoaded() then return notNow() end
   if core.isArmed() then
     -- Second press while armed cancels: a change with no throws under it
     -- carries no information, so nothing is lost.
     local g = S.events[#S.events].grp
-    reindexFrom(g - 1, function() logOp("events", "unmark", g) end)
+    reindexFrom(g, function() logOp("events", "unmark", g) end)
     if S.sessionEvents > 0 then S.sessionEvents = S.sessionEvents - 1 end
     haptic(". .")
     core.setStatus("change cancelled")
@@ -1363,11 +1404,13 @@ function core.undoTarget()
 end
 
 function core.undo()
-  if not ensureLoaded() then return refuse() end
+  if not ensureLoaded() then return notNow() end
   local t = core.undoTarget()
   if not t then return false end
   if t.kind == "launch" then
-    reindexFrom(t.rec.grp, function() logOp("launches", "del", t.rec.ts, t.rec.h) end)
+    local I, r = index(), t.rec
+    logOp("launches", "del", r.ts, r.h)
+    dropLaunch(I, r)
     S.sessionLaunches = S.sessionLaunches - 1
     core.setStatus("throw removed")
   else
@@ -1375,7 +1418,7 @@ function core.undo()
     -- between, what is left is a mark with no throws under it.
     local g = t.rec.grp
     local last = S.launches[#S.launches]
-    reindexFrom(g - 1, function()
+    reindexFrom(g, function()
       if last and last.grp >= g then logOp("launches", "merge", g) end
       logOp("events", "unmark", g)
     end)
@@ -1396,7 +1439,7 @@ end
 -- This glider's log only: every other glider's history survives, and the
 -- gliders.csv row stays so name, id and settings persist.
 function core.erase()
-  if not ensureLoaded() then return refuse() end
+  if not ensureLoaded() then return notNow() end
   logOp("launches", "erase")
   logOp("events", "erase")
   S.sessionLaunches, S.sessionEvents = 0, 0
@@ -1706,7 +1749,7 @@ end
 -- armed with no throws under it, which would just orphan an empty set.
 -- Returns true on success; the caller shows the status either way.
 function core.acceptBaseline()
-  if not ensureLoaded() then return refuse() end
+  if not ensureLoaded() then return notNow() end
   if core.hasPendingSetup() then
     core.setStatus("throw to confirm the pending change first")
     return false
@@ -1859,7 +1902,7 @@ end
 -- Idempotent -- calling this again (e.g. re-entering Revert Confirm for
 -- the same mark after backing out) just recomputes and overwrites.
 function core.beginRevert(mark)
-  if not ensureLoaded() then return refuse() end
+  if not ensureLoaded() then return notNow() end
   local targets = mark.toBaseline and core.revertTargetsToBaseline() or core.revertTargetsFor(mark)
   local axes, rud = {}, nil
   for i = 1, #targets do
@@ -2079,7 +2122,7 @@ local function pollLaunchCycle()
 end
 
 local function pollScheduledCapture()
-  if not S.captureAt or os.time() < S.captureAt then return end
+  if not S.captureAt or not due(S.captureAt) then return end
   S.captureAt  = nil
   S.launchSeen = false
   local via = S.captureVia or "fm"
@@ -2253,8 +2296,12 @@ end
 -- reading them again.
 function core.setUnits()
   if not S.ready or S.unit == host.units() then return end
+  stashThrows()                    -- no folder yet: they are only in memory, in the old unit
   S.unit = host.units()
+  local edited = S.cfg.floor ~= S.cfgFile.floor
   applyUnitDefaults()
+  -- not read yet: a height nobody touched must not count as a change to save
+  if S.cfgPending and not edited then S.cfgFile.floor, S.cfgFile.floorU = S.cfg.floor, S.cfg.floorU end
   if not (S.load and S.load.stage == "identity") then startLoad(false, false) end
 end
 
@@ -2383,17 +2430,18 @@ local function bootLoadStep()
 end
 
 function core.loading() return S.load ~= nil end
+-- False while the log is loading or can't be read: whoever wanted to change it
+-- says so and does nothing. (Finishing the load here and then took 230k
+-- instructions in one key press with a season of throws.)
 ensureLoaded = function()
-  while S.load do
-    if not bootLoadStep() then return false end
-  end
+  if S.load then return false end
   pollHeld(true)                  -- before whatever the caller is about to add
   return true
 end
 
 -- Running from memory because Files/ could not be used: the throws made since
 -- power-up wait like any others when the log is let go of.
-local function stashThrows()
+stashThrows = function()
   if S.dir then return end
   for i = 1, #S.launches do
     local r = S.launches[i]
@@ -2584,7 +2632,7 @@ function core.wakeup()
   -- poller below keeps running meanwhile (skipping them lost Nice Flight!'s
   -- flight-mode history); anything that would change the log (a capture, a
   -- setup mark, a key) finishes the load first via ensureLoaded.
-  if S.load and not S.cfgRead then bootLoadStep() end    -- one slice a wakeup: settings first
+  if S.load and not S.cfgRead and not S.wait then bootLoadStep() end    -- one slice a wakeup: settings first (S.wait: Nice Flight!'s)
   files.pollUnsaved()
   files.trimDiag()
   pollConfig()

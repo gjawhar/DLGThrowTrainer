@@ -489,6 +489,100 @@ scenario("coach.csv can't be read", function()
   boot(); check(HOST.mode() == "tt" and HOST.theme() == 1, "and after a restart")
 end)
 
+-- ---------------------------------------------------------------- what the tester found
+
+local function own(n, mode, units)
+  season(n, "own"); put("imported.csv", "x\n")
+  put("coach.csv", "mode," .. mode .. "\nday," .. os.date("%Y%m%d", NOW) .. "\nunits," .. units .. "\ntheme,1\n")
+end
+
+scenario("a key pressed while a long log loads", function()
+  own(1000, "tt", "ft"); powerOn()
+  repeat tick(1) until core("tt") and #core("tt").S.launches > 0
+  local t = core("tt")
+  check(t.loading(), "still loading")
+  local n = #t.S.events
+  for _, f in ipairs({ "change", "undo", "erase", "acceptBaseline" }) do
+    local cost = count(t[f])
+    check(cost < 3000 and t.loading(), f .. " doesn't load the rest in one go (" .. cost .. ")")
+  end
+  check(tostring(t.S.status):find("still loading"), "and says why nothing happened")
+  settle(); check(#t.S.launches > 400 and #t.S.events >= n, "the log is whole afterwards")
+end)
+
+scenario("a Nice Flight! setting changed just after power-up", function()
+  own(1000, "nf", "ft"); put("nf_config.csv", data("nf_config.csv") .. "*,niceHeight,450\n")
+  powerOn(); repeat tick(1) until hostUp("stage") == "ready"
+  tick(2); check(core("tt").loading() and core("nf").S.cfg.niceHeight == 450, "the saved setting shows before the logs are in")
+  core("nf").S.cfg.niceTimeMin = 12; core("nf").saveConfig(); settle(); tick(5)
+  powerOn(); settle()
+  check(core("nf").S.cfg.niceTimeMin == 12 and core("nf").S.cfg.niceHeight == 450, "and the change is still there after a restart")
+end)
+
+scenario("coach.csv unreadable, saved in the other units", function()
+  own(200, "nf", "m"); put("nf_config.csv", "*,units,m\n*,niceHeight,180\n*,climb,20\n"); put("tt_config.csv", "G1,floor,12,\nG1,floorU,m,\n")
+  local bad = true
+  FS.fault = function(p, m) if bad and p:find("coach.csv", 1, true) and m == "r" then return "open" end end
+  powerOn(); tick(9); fly(100, 200, 20); bad = false; tick(20)
+  check(HOST.units() == "m" and HOST.mode() == "nf", "units and mode as saved, though a throw came first")
+  check(core("nf").S.cfg.niceHeight == 180 and core("nf").S.cfg.climb == 20 and core("tt").S.cfg.floor == 12, "no height is reset")
+  boot(); check(core("nf").S.cfg.niceHeight == 180 and core("tt").S.cfg.floor == 12 and HOST.mode() == "nf", "nor after a restart")
+end)
+
+scenario("no data folder, throws, then the units are changed", function()
+  own(50, "tt", "ft"); local bad = true
+  FS.fault = function(p) if bad and p:find("DLGCoach/Files") then return "open" end end
+  powerOn(); tick(15); fly(140, 200, 10); HOST.setUnits("m"); tick(5)
+  check(#core("tt").S.launches == 1 and core("tt").S.launches[1].h == 43, "the throw is kept, in metres")
+  bad = false; tick(30); settle()
+  check(data("tt_launches.csv"):find(",43,m,", 1, true), "and saved so")
+end)
+
+scenario("units changed while the minimum height can't be read", function()
+  own(50, "tt", "ft"); put("tt_config.csv", "G1,floor,40,\nG1,floorU,ft,\n"); local bad = true
+  FS.fault = function(p, m) if bad and p:find("Files/tt_", 1, true) and m == "r" then return "open" end end
+  powerOn(); tick(15); HOST.setUnits("m"); tick(3); bad = false; tick(20); settle()
+  check(core("tt").S.cfg.floor == 12, "the saved one is converted, not replaced (" .. tostring(core("tt").S.cfg.floor) .. ")")
+end)
+
+scenario("two widgets, one settings page", function()
+  own(50, "tt", "ft"); powerOn(); local two = R.create()
+  local function both(n) for _ = 1, n do NOW = NOW + 1; for _ = 1, 10 do R.wakeup(WG); R.wakeup(two); R.paint(two) end end end
+  both(20); two.app.openConfig(); check(FORM.open and two.app.V.inForm, "opened in the second")
+  row("Mode: Throw").press(); both(5)
+  check(HOST.mode() == "nf" and not FORM.open and not two.app.V.inForm, "closes with the switch")
+end)
+
+scenario("asking for the other mode twice in the air", function()
+  own(50, "tt", "ft"); powerOn(); settle(); launch(120)
+  for _ = 1, 2 do press(4); row("Mode:").press(); tick(3); check(not FORM.open, "the page closes and says it waits") end
+  land(); tick(4); check(HOST.mode() == "nf", "it opens after the landing")
+end)
+
+scenario("the other mode's trouble shows too", function()
+  own(50, "nf", "ft"); powerOn(); settle(); local base = "tt_launches"
+  FS.fault = function(p, m) if p:find(base, 1, true) and writes(p, m) then return m == "writing" and "write" or "open" end end
+  fly(150, 200, 10); tick(5); core("nf").dismissRecap(); paint(); check(saw("can't save throws"), "throws, on Nice Flight!'s screen")
+  base = "nf_flights"; HOST.requestSwitch("tt"); tick(5); fly(152, 200, 10); tick(5); paint()
+  check(saw("can't save flights"), "flights, on Throw Trainer's")
+end)
+
+scenario("the clock is set during a flight", function()
+  for _, jump in ipairs({ -3600, -20, 3600, 86400 * 400 }) do
+    FS.files = {}; NOW = T0; own(20, "tt", "ft"); powerOn(); settle()
+    local a, b = lines(data("tt_launches.csv")), lines(data("nf_flights.csv"))
+    launch(140); NOW = NOW + jump; tick(20); land(); tick(30)
+    check(lines(data("tt_launches.csv")) == a + 1 and lines(data("nf_flights.csv")) == b + 1, "one throw and one flight at " .. jump)
+    local dur = tonumber(data("nf_flights.csv"):match("([^\n]*)\n$"):match("^[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,(%d+)"))
+    check(dur < 60, "and its time is the time flown (" .. dur .. ")")
+  end
+end)
+
+scenario("an old app that was set up but never flown", function()
+  put("/scripts/NiceFlt/Files/config.csv", "niceHeight,450\n")
+  powerOn(); tick(25); check(hostUp("stage") == "ready", "is no reason to wait")
+end)
+
 scenario("the running totals are the same as a fresh count", function()
   oldFiles(); boot("tt")
   local c, seed, bad, steps = core("tt"), 7, nil, 0

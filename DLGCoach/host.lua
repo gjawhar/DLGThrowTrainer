@@ -109,7 +109,7 @@ end
 -- Until the pilot chooses, the units are those of the first altitude sensor
 -- the app sees.
 function host.sensorUnit(u)
-  if set.units or wantUnits then return end
+  if set.units or wantUnits or setUnread then return end
   if stage == "ready" then wantUnits = u else set.units = u; saveSet() end
 end
 
@@ -130,6 +130,14 @@ function host.rxSource() return ((set.mode == "tt") and tt or nf).S.rxBattSrc en
 function host.setRxSensor(name)
   tt.setRxSensor(name)
   nf.setRxSensor(name)
+end
+
+-- The other mode's trouble with the card, for the status line of the one in use.
+function host.faultOf(mode)
+  local c = mode == "tt" and tt or mode == "nf" and nf
+  if not c then return nil end
+  local text, fault = c.ownStatus()
+  return fault and text or nil
 end
 
 function host.core(mode) return mode == "tt" and tt or nf end
@@ -264,21 +272,23 @@ end
 
 -- The answer for today. Taken from a pick, or from a launch: nobody is asked
 -- in the air, the mode used last opens and stays.
-local function answer(mode)
+local function answer(mode, launched)
   asking, ask = false, nil
   set.day = today()
-  if setUnread then saved.mode = nil end          -- said out loud, whatever the file turns out to say
+  if setUnread and not launched then saved.mode = nil end    -- a pick counts, whatever the file turns out to say
   if mode ~= set.mode then want = mode else want = nil; saveSet() end
   log("mode", MODES[mode])
   lcd.invalidate()
 end
 host.answer = answer
 
+local waitingSaid                   -- the mode the pilot was told opens after landing
+
 local function questionShown(w, h)
   return asking and ask and stage == "ready" and ask.fits(w, h) and not inFlight()
 end
 
-function host.requestSwitch(mode) want = mode end
+function host.requestSwitch(mode) want, waitingSaid = mode, nil end
 
 -- ---------------------------------------------------------------- widget
 
@@ -308,10 +318,16 @@ local function pollFS()
   if fsHit and now - fsHitAt > 1 then fsHit = nil end
 end
 
+local apps = setmetatable({}, { __mode = "k" })       -- every widget's app, by widget
+local function leaveForms()
+  for _, app in pairs(apps) do if app.leaveForm then app.leaveForm() end end
+end
+
 local function appOf(widget)
   if widget.gen ~= gen and screen then
     widget.app = screen.new({ keys = { "CHANGE", "LOG", "SETUP", "CONFIG" }, needsFocus = true })
     widget.gen = gen
+    apps[widget] = widget.app
   end
   return screen and widget.app or nil
 end
@@ -339,14 +355,13 @@ local function shareRxSensor()
   else nf.S.cfg.rxSensor = a; nf.resolveRxSource() end
 end
 
-local waitingSaid
 local pickedAt                      -- when a mode was opened (see host.event)
 local function applyRequests(widget)
   if not (want or wantUnits) then waitingSaid = nil return end
   if inFlight() then
     if want and want ~= set.mode and waitingSaid ~= want then
       waitingSaid = want
-      if widget.app and widget.app.leaveForm then widget.app.leaveForm() end
+      leaveForms()
       status(MODES[want] .. " opens after you land")
       pickedAt = os.time()
     end
@@ -363,7 +378,7 @@ local function applyRequests(widget)
     local mode = want
     want, waitingSaid = nil, nil
     if mode ~= set.mode then
-      if widget.app and widget.app.leaveForm then widget.app.leaveForm() end
+      leaveForms()
       host.core(mode).S.recap = nil          -- an old recap must not greet the pilot
       set.mode = mode
       saveSet()
@@ -381,11 +396,12 @@ function host.wakeup(widget)
   followModel()
   -- each in its own pcall: a fault in one must not stop the other recording
   if tt then
+    tt.S.wait = nf and nf.S.load and nf.S.load.stage == "card"        -- both modes' settings come before either log
     local ok, err = pcall(tt.wakeup)
     if not ok then host.fault("tt wakeup", tostring(err)) end
   end
   if nf then
-    nf.S.hold = tt.loading()                 -- one log at a time
+    nf.S.hold = tt.loading() and not (nf.S.load and nf.S.load.stage == "card")    -- one log at a time
     local ok, err = pcall(nf.wakeup)
     if not ok then host.fault("nf wakeup", tostring(err)) end
   end
@@ -399,11 +415,15 @@ function host.wakeup(widget)
       if host.dir then late, stage = true, "files" return end
     end
     if host.dir then setFiles.pollUnsaved() end
-    if setUnread and due(host.setRetryAt) then readSet() end
+    if setUnread and due(host.setRetryAt) then
+      local before = host.units()
+      if readSet() and host.units() ~= before then tt.setUnits(); nf.unitsFound(host.units()) end
+      if not setUnread and tt.S.altSrc then host.sensorUnit(tt.S.sensorUnit) end     -- none saved: the sensor's
+    end
   end
   shareRxSensor()
   if asking and (tt.S.sessionLaunches > 0 or #tt.S.held > 0 or (nf.S.F and nf.S.F.maxAlt >= MIN_FLIGHT_FT)) then
-    answer(set.mode)
+    answer(set.mode, true)
   end
   applyRequests(widget)
   if stage ~= "ready" then return end
@@ -420,7 +440,9 @@ function host.wakeup(widget)
   end
   if rebuildForm then
     rebuildForm = false
-    if app.V.inForm then form.clear(); settings.build() end
+    for _, a in pairs(apps) do
+      if a.V.inForm then form.clear(); settings.build() break end
+    end
   end
   if app.prepare then app.prepare() end
   if draw.graphPrepare and draw.graphPrepare() then lcd.invalidate() end

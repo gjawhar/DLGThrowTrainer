@@ -1749,6 +1749,7 @@ function screen.new(opts)
     if V.inForm then
       form.clear()
       V.inForm = false
+      V.screen = MAIN
       draw.clearAll(draw.palette())
     end
   end

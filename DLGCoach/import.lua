@@ -16,9 +16,10 @@ local JOBS = {
   { app = "ThrowTrn", mode = "tt", bases = { "gliders", "config", "events", "launches" } },
   { app = "NiceFlt",  mode = "nf", bases = { "config", "badges", "flights" } },
 }
--- An app that has saved anything has these too, so one that looks missing
--- beside the others is a card that didn't answer.
-local ALWAYS = { gliders = true, launches = true, flights = true }
+-- A file that must be there when one of these others is: one that looks missing
+-- beside them is a card that didn't answer. (Settings alone prove nothing: they
+-- may have been changed before the first flight.)
+local NEEDS = { gliders = "config events launches", launches = "events", flights = "badges" }
 local list, at = {}, 1
 for _, j in ipairs(JOBS) do
   for _, b in ipairs(j.bases) do list[#list + 1] = { app = j.app, mode = j.mode, base = b, tries = 0 } end
@@ -61,8 +62,9 @@ local function failed(j, why)
   nextTry = os.time() + WAIT
   if j.tries >= TRIES then
     problem = { "Can't read what " .. host.name(j.mode) .. " saved",
-                "Nothing is lost, and it keeps trying.",
-                "Press ENTER to start without it." }
+                "Nothing saved is lost, and it keeps trying.",
+                "New throws are not recorded until it can,",
+                "or until you press ENTER to start without it." }
     if j.why ~= why then j.why = why; skipped.last = j.app .. "/" .. j.base .. " " .. why end
   end
 end
@@ -77,8 +79,8 @@ local function start(j)
     -- "missing" is believed when the look at the start of the import, a
     -- second or more ago, said so too
     local beside = false
-    for _, o in ipairs(list) do beside = beside or o.app == j.app and o.seen end
-    if j.seen or ALWAYS[j.base] and beside then failed(j, "missing") else done(j) end
+    for _, o in ipairs(list) do beside = beside or o.app == j.app and o.seen and string.find(NEEDS[j.base] or "", o.base, 1, true) end
+    if j.seen or beside then failed(j, "missing") else done(j) end
     return
   end
   local from = io.open(p, "r")
@@ -115,8 +117,8 @@ local function more(j)
     local ok, chunk = pcall(function() return copy.from:read(CHUNK) end)
     if not ok then failed(j, "read") return end
     if chunk and chunk ~= "" then
-      local okW, res = pcall(function() return copy.to:write(chunk) end)
-      if not okW or res == false then failed(j, "write") return end
+      local okW, res, err = pcall(copy.to.write, copy.to, chunk)
+      if not okW or res == false or err ~= nil then failed(j, "write") return end
       copy.got = copy.got + #chunk
     end
     if not chunk or #chunk < CHUNK then finish(j) return end

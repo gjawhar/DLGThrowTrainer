@@ -11,6 +11,7 @@ local HOSTSTUB = { VERSION = "1.0.0", dir = "/scripts/DLGCoach/Files/", errSays 
 function HOSTSTUB.units() return "ft" end
 function HOSTSTUB.sensorUnit() end
 function HOSTSTUB.theme() return 2 end
+function HOSTSTUB.faultOf() end
 function HOSTSTUB.shows() return true end
 
 local OLD = 40
