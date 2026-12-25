@@ -19,7 +19,8 @@ start_sim() {
   done
   [ $up = 1 ] || { note "did not start: $(tail -c 500 "$OUT/sim.log" | tr '\n' ' ')"; echo "::error title=simulator::did not start"; exit 1; }
   sleep 4
-  quiet touch 560 282; sleep 2                    # language question on an empty card
+  # the language question on an empty card (OK is at 70 %, 58 % of the screen)
+  quiet touch 560 282; sleep 1; quiet touch 454 210; sleep 1; quiet press ENTER; sleep 1
   quiet press RTN
   quiet reload all
   quiet press ENTER; sleep 1; quiet press RTN; sleep 1
@@ -29,6 +30,18 @@ start_sim() {
 }
 stop_sim() { quiet quit; wait $SIM 2>/dev/null; }
 shot() { quiet resetBacklightTimer; quiet wait 1500; quiet screenshot "$OUT/$1.png"; quiet wait 500; quiet screenshot "$OUT/$1.png"; }
+layout() {
+  python3 - "$OUT/model.json" "$OUT/model-$1.json" "$1" "$2" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1])); m = m.get("model", m)
+m["name"] = "QA PLANE"
+m["screens"] = [{"key": sys.argv[3], "widgets": [{"key": "thrwtrn", "title": False}] * int(sys.argv[4])}]
+json.dump(m, open(sys.argv[2], "w"))
+PY
+  cmd applyModelJson "$OUT/model-$1.json" > "$OUT/apply-$1.json" 2>&1
+  note "layout $1: $(tr -d '\n' < "$OUT/apply-$1.json" | head -c 120)"
+  quiet wait 5000
+}
 macro() { cmd startMacro "/macros/$1.lua" "${2:-120000}" > "$OUT/$1.json" 2>&1; quiet wait 1000; savelog "$1"; }
 LOGPOS=0
 savelog() {   # every new log line since the last call, appended to log.txt

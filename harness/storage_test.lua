@@ -268,6 +268,26 @@ for _, withStat in ipairs({ true, false }) do
   plane(1); run(); check(n() == 151 and last() == 442, "  and the unsaved one is still there on the way back")
   FAULT = NONE; run(5); bootOk(); check(n() == 151 and last() == 442, "  and saved once it can be")
 
+  -- a throw's line cut two bytes short, then away and back while it still waits
+  local twice = {}
+  for cut = -4, 0 do
+    card(); bootOk(); CUTAT = cut == 0 and 99 or cut; local once = true
+    FAULT = function(o, p) if not p:find("launches", 1, true) then return false end
+      if o == "write" and once then once = false; return true end
+      return not once and (o == "a" or o == "write") end
+    core.recordLaunch(445, "ft"); plane(2); run(5); plane(1); run()
+    local shown = n(); FAULT = NONE; run(3); bootOk()
+    if shown ~= 151 or n() ~= 151 or last() ~= 445 then twice[#twice + 1] = cut .. "/" .. shown .. "/" .. n() end
+  end
+  check(#twice == 0, "a cut-off throw, away to another plane and back: there once " .. table.concat(twice, " "))
+  -- the glider list read short without a word, and not to be written: no new glider
+  if not withStat then
+    card(); plane(2)
+    boot(function(o, p) return p:find("gliders", 1, true) and (o == "short" or o == "a") end); run(8)
+    core.recordLaunch(446, "ft"); FAULT = NONE; run(); bootOk()
+    check(core.S.gid == "G2" and n() == 151 and last() == 446, "glider list read short: the throw is under the right glider")
+  end
+
   -- a long list of settings is read in pieces
   card(); local long = {}
   for i = 1, 400 do long[i] = (i % 2 == 0 and "G1" or "G2") .. ",window," .. i .. "," end

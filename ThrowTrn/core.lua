@@ -338,8 +338,7 @@ local TORN = "#torn"
 local function logCut(commas)
   return function(line)
     local _, n = string.gsub(line, ",", "")
-    local whole = n >= commas and string.sub(line, -1) == "," or n == commas - 1 and string.sub(line, -3) == ",ok"
-    return whole and "\n" or TORN .. "\n"
+    return n >= commas and string.sub(line, -1) == "," and "\n" or TORN .. "\n"
   end
 end
 local CUT = {
@@ -668,7 +667,7 @@ local function bindIdentity(acceptMissing)
     flush("gliders")
     local rows, why = readRows("gliders")
     if not rows then return nil, why end
-    local q = S.unsaved.gliders or {}        -- rows still waiting to be saved
+    local q, onCard = S.unsaved.gliders or {}, #rows     -- q: rows still waiting to be saved
     if why == "missing" and #q > 0 then return nil, "unsaved" end
     for i = 1, #q do rows[#rows + 1] = splitLine(q[i]) end
     if why == "missing" and not acceptMissing then
@@ -678,15 +677,17 @@ local function bindIdentity(acceptMissing)
       return nil, "blank"
     end
     -- The oldest row with this id and name wins, then the oldest with this id.
-    local byBoth, byId = nil, nil
+    local byBoth, byId, saved = nil, nil, false
     for i = 1, #rows do
       local r = rows[i]
       if r[2] == S.modelId then
+        saved = saved or i <= onCard
         byId = byId or r
         if r[3] == S.name then byBoth = byBoth or r end
       end
     end
     local hit = byBoth or byId
+    if hit and not saved then return nil, "unsaved" end   -- a new one waits for its row
     if hit then
       S.gid = hit[1]
       if not byBoth then appendRow("gliders", { S.gid, S.modelId, S.name }) end   -- renamed

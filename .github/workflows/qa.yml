@@ -58,3 +58,24 @@ jobs:
         run: cd qa-out/app-${{ matrix.radio }} && python3 ../../qa/sim/shots_to_notes.py 13-half-unreadable.png 01-fresh.png
       - if: always()
         run: cd qa-out/app-${{ matrix.radio }} && python3 ../../qa/sim/shots_to_notes.py 03-review-log.png 11-after-kill.png
+  limits:
+    name: Instruction limit on the simulator (${{ matrix.ref }} ${{ matrix.per }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ref: "", per: 11 }
+          - { ref: 2554b3f, per: 11 }
+          - { ref: "", per: 3 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: git clone --depth 1 https://github.com/FrSkyRC/ethos-tools.git ../ethos-tools
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ethos-tools, key: ethos-sim-X20RS-26.2.1 }
+      - env: { GITHUB_TOKEN: "${{ github.token }}" }
+        run: qa/sim/run_limits.sh ../ethos-tools X20RS $ETHOS "${{ matrix.ref }}" ${{ matrix.per }}
