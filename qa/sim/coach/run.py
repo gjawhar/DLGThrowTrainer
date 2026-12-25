@@ -51,7 +51,7 @@ def read(path):
 def rows(text): return [l for l in (text or "").split("\n") if l and l[0] != "#"]
 
 
-KEYS = {}
+MORE = {}                                   # per sensor: the extra fields its kind has
 
 
 def model(base, widgets, layout, only=None):
@@ -69,8 +69,8 @@ def model(base, widgets, layout, only=None):
         ((1, "Speed", 5), (2, "Launch", 0), (3, "Zoom", 1), (4, "Landing", 2))]
     m["vars"] = [{"key": 0, "name": "V_RudOffset", "comment": "", "values": {"defaultValue": 0, "rates": []}, "min": -1000, "max": 1000, "actions": []}]
     def sensor(name, app, unit, dec):
-        return {"key": {"type": "sport", "module": 0, "band": 0, "rx": 0, "physId": 0x1A, "appId": app, **KEYS.get(name, {})}, "name": name, "displayUnit": unit,
-                "displayDecimals": dec, "writeLogs": False, "resetCondition": ref("logic_switch", 0) if name == "Altitude" else None}
+        return {"key": {"type": "sport", "module": 0, "band": 0, "rx": 0, "physId": 0x1A, "appId": app, "subId": 0}, "name": name, "displayUnit": unit,
+                "displayDecimals": dec, "writeLogs": False, "resetCondition": ref("logic_switch", 0) if name == "Altitude" else None, **MORE.get(name, {})}
     m["telemetry"] = {"competition": False, "sensors": [sensor(*x) for x in
                                           (("Altitude", 0x0100, UNITS["m"], 1), ("RxBatt", 0xF104, UNITS["V"], 2)) if only in (None, x[0])]}
     m["screens"] = [{"key": layout, "widgets": [{"key": k, "title": False} for k in widgets]}]
@@ -136,15 +136,20 @@ try:
         r = cmd("applyModelJson", OUT + "/model.json"); note("model: " + json.dumps(r)[:300])
         cmd("wait", 3000); settle()
 
-    # which key the firmware takes for each sensor
+    # a sensor's kind decides which extra fields it must have: the firmware names them one by one
     for name in ("Altitude", "RxBatt"):
-        for extra in ({}, {"subId": 0}, {"physId": 0x1B}, {"physId": 0x1B, "subId": 0}, {"physId": 0}, {"physId": 0, "subId": 0},
-                      {"physId": 0x19, "subId": 0}, {"rx": 1}, {"rx": 1, "subId": 0}, {"module": 1}, {"subId": 1}, {"appId": 0x0110}):
-            KEYS[name] = extra
+        extra, last = MORE.setdefault(name, {}), None
+        for _ in range(24):
             json.dump(model(base, ["none"], "full_screen", name), open(OUT + "/try.json", "w"))
             r = cmd("applyModelJson", OUT + "/try.json")
-            note(name + " key " + json.dumps(extra) + ": " + json.dumps(r)[:160])
             if r.get("ok"): break
+            missing = re.search(r"key '(\w+)' not found", str(r.get("error")))
+            kind = re.search(r"type must be (\w+)", str(r.get("error")))
+            if missing: last = missing[1]; extra[last] = 0
+            elif kind and last: extra[last] = {"boolean": False, "string": "", "array": [], "object": {}}.get(kind[1], 0)
+            else: break
+        note(name + " fields " + json.dumps(extra) + ": " + json.dumps(r)[:200])
+    log(); LOG.clear()                      # those refusals are this script's own
 
     if WHAT == "coach":
         apply([KEY["DLGCoach"]], "full_screen")
