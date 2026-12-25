@@ -1,0 +1,55 @@
+# DLG Coach's checks. Made-up data and models only: this repository is public.
+name: DLG Coach
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["DLGCoach/**", "harness/coach/**", "qa/sim/coach/**", ".github/workflows/coach.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  ETHOS: 26.2.1       # the exact simulator version, never "newest"
+  TZ: UTC
+jobs:
+  harness:
+    name: Harness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q lupa && git clone -q --depth 1 https://github.com/gjawhar/niceflight.git ../niceflight
+      - run: |
+          cd harness/coach
+          for c in modes run storage budget screens; do python3 $c.py || touch /tmp/red; done
+          python3 measure.py; test ! -e /tmp/red
+  simulator:
+    name: Simulator (${{ matrix.what }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: { what: [coach, both, tt, nf] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: |
+          pip install -q lupa pillow
+          git clone -q --depth 1 https://github.com/FrSkyRC/ethos-tools.git ../ethos-tools
+          git clone -q --depth 1 https://github.com/gjawhar/niceflight.git ../niceflight
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ethos-tools, key: "ethos-sim-X20RS-26.2.1" }
+      - env: { GITHUB_TOKEN: "${{ github.token }}" }
+        run: python3 qa/sim/coach/run.py ../ethos-tools X20RS $ETHOS ${{ matrix.what }} ../niceflight/NiceFlt
+      - if: always()
+        run: cd qa-out/${{ matrix.what }} && python3 ../../qa/sim/coach/sheet.py a 1-*.png 2-*.png 3-*.png 4-*.png today.png
+      - if: always()
+        run: cd qa-out/${{ matrix.what }} && python3 ../../qa/sim/coach/sheet.py b 5-*.png 6-*.png 7-*.png 8-*.png
+      - if: always()
+        run: cd qa-out/${{ matrix.what }} && python3 ../../qa/sim/coach/sheet.py c 9-*.png 10-*.png
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "sim-${{ matrix.what }}", path: qa-out/ }

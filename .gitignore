@@ -3,3 +3,5 @@ ThrowTrn/Files/*.csv
 
 .DS_Store
 DLGCoach/Files/*.csv
+qa-out/
+qa-card/
