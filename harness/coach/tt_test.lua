@@ -106,6 +106,7 @@ function HOSTSTUB.units() return HOSTSTUB.u or "ft" end
 function HOSTSTUB.sensorUnit(u) if not HOSTSTUB.u then HOSTSTUB.u = u end end
 function HOSTSTUB.theme() return HOSTSTUB.th end
 function HOSTSTUB.shows(m) return HOSTSTUB.show == m end
+HOSTSTUB.files = assert(loadfile("files.lua"))()
 local core   = assert(loadfile("tt_core.lua"))(HOSTSTUB)
 local draw   = assert(loadfile("tt_draw.lua"))(core)
 local config = { build = function() end }
@@ -149,6 +150,9 @@ os.time = function() return realTime() + tOff end
 
 print("\n-- boot + seed (V_RudOffset really at +5, first reads unsettled at 0)")
 SIM.rud = 5; SIM.rudSettleAt = os.time() + 2
+do  -- another plane is known already, so this new one is believed new at once
+  local f = io.open("Files/tt_gliders.csv", "w"); f:write("G0,0|9,Other\n"); f:close()
+end
 core.init()
 check(core.S.ready, "core.init ready")
 tick()
@@ -568,6 +572,9 @@ do
   core.S.ready = false; core.S.diagCount = nil
   local n = count(function() core.init() end)
   check(n < 3000, "create (core.init) with 440 throws and 340 diag rows under 3k (" .. n .. ")")
+  -- create touches no file; the first wakeup finds the folder, glider and settings
+  n = count(function() core.wakeup() end)
+  check(n < 10000, "the first wakeup (folder, glider, settings) under 10k (" .. n .. ")")
   check(core.S.diagCount == 340, "diag rows counted without parsing them (" .. tostring(core.S.diagCount) .. ")")
   check(core.loading() and sawText ~= nil, "the log is still loading after init")
   local worst, steps = 0, 0
@@ -588,7 +595,10 @@ do
   check(core.loading(), "loading again after a second init")
   local before = #core.S.launches
   core.recordLaunch(125, "ft")
-  check(not core.loading() and #core.S.launches == nThrows + 1 and core.S.launches[#core.S.launches].h == 125,
+  check(core.loading() and #core.S.held == 1, "a throw during the load waits for it, no whole log read in one go")
+  while core.loading() do core.wakeup() end
+  tOff = tOff + 2; core.wakeup()
+  check(#core.S.launches == nThrows + 1 and core.S.launches[#core.S.launches].h == 38,
     "a throw recorded mid-load lands after the whole log (" .. before .. " -> " .. #core.S.launches .. ")")
   core.undo(); nThrows = #core.S.launches
   app.V.screen = 4
@@ -672,17 +682,18 @@ do
   -- never half a log or the cut-off line as a throw
   failPath = "launches.csv"
   core.S.ready = false; core.init()
-  while core.loading() do core.wakeup() end
+  for _ = 1, 20 do core.wakeup() end
   failPath = nil
-  check(#core.S.launches == 0 and open == 0, "a launches.csv read error part way loads no throws (" .. #core.S.launches .. ")")
-  check(diagHas("io_error", "load"), "and says so in diag.csv")
-  core.S.ready = false; core.init()
-  while core.loading() do core.wakeup() end
-  check(#core.S.launches == #want, "the next load reads it all again")
+  check(core.loading() and #core.S.launches == 0 and open == 0,
+    "a launches.csv read error part way loads no throws and keeps trying (" .. #core.S.launches .. ")")
+  check(diagHas("io_error", "read launches read failed"), "and says so in diag.csv")
+  tOff = tOff + 2
+  for _ = 1, 50 do core.wakeup() end
+  check(#core.S.launches == #want, "it loads by itself once the file reads again")
 
   -- a model switch half way through a load closes the file it was reading
   core.S.ready = false; core.init()
-  core.wakeup()
+  core.wakeup(); core.wakeup()     -- the glider and settings, then the first slice
   check(core.loading() and open == 1, "a load in progress holds one file open")
   core.S.ready = false; core.init()
   check(open == 0, "restarting the load closes that file")

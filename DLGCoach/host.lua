@@ -40,43 +40,35 @@ function host.asksFirstTime() return not set.day end
 -- before it makes a sound or buzzes.
 function host.shows(mode) return (want or set.mode) == mode end
 
-local function saveSet()
-  if not host.dir then return end
-  local lines = ""
-  for _, k in ipairs({ "mode", "day", "units", "theme" }) do
-    if set[k] then lines = lines .. k .. "," .. tostring(set[k]) .. "\n" end
-  end
-  local p = host.dir .. "coach.csv"
-  local function write(to)
-    local f = io.open(to, "w")
-    if not f then return false end
-    local ok = pcall(function() f:write(lines) end)
-    pcall(function() f:close() end)
-    return ok
-  end
-  if os.rename and write(p .. ".tmp") then
-    if os.remove then pcall(os.remove, p) end
-    local ok, res = pcall(os.rename, p .. ".tmp", p)
-    if ok and res then return end
-  end
-  write(p)
-end
+local setFiles                      -- coach.csv through files.lua, like every other file
+local setUnread = false             -- it couldn't be read: look again before writing over it
 
--- Four short lines. Read as one chunk; nothing here is history, so a file that
--- can't be read costs one extra question and the default units.
-local function readSet()
-  local f = io.open(host.dir .. "coach.csv", "r") or io.open(host.dir .. "coach.csv.tmp", "r")
-  if not f then return false end
-  local ok, text = pcall(function() return f:read(512) end)
-  pcall(function() f:close() end)
-  if not ok or type(text) ~= "string" then return false end
-  for k, v in string.gmatch(text, "(%w+),([^\r\n]+)") do
+local function takeSet(rows)
+  for _, r in ipairs(rows) do
+    local k, v = r[1], r[2]
     if k == "mode" and MODES[v] then set.mode = v
     elseif k == "day" then set.day = v
     elseif k == "units" and (v == "ft" or v == "m") then set.units = v
     elseif k == "theme" and tonumber(v) then set.theme = tonumber(v) end
   end
-  return true
+end
+
+local function saveSet()
+  if not host.dir then return end
+  if setUnread then
+    local rows = setFiles.readRows("coach")
+    host.setRetryAt = os.time() + 5
+    if not rows then return end
+    local now = { mode = set.mode, day = set.day, units = set.units, theme = set.theme }
+    takeSet(rows)
+    for k, v in pairs(now) do set[k] = v end     -- what was chosen since counts
+    setUnread = false
+  end
+  local rows = {}
+  for _, k in ipairs({ "mode", "day", "units", "theme" }) do
+    if set[k] then rows[#rows + 1] = { k, tostring(set[k]) } end
+  end
+  host.setRetryAt = not setFiles.rewrite("coach", rows) and os.time() + 5 or nil
 end
 
 local function today()
@@ -160,11 +152,33 @@ end
 
 -- One step per wakeup: each file is compiled in a tick of its own, and
 -- capture starts as soon as the cores are in, before any screen is.
+local tries = 0
+local function again() tries = tries + 1; host.retryAt = os.time() + 1 end
+local TRIES = 5                      -- seconds a card gets to answer before the app starts without it
+
 local STEPS = {
   folder = function()
     host.dir = findFolder()
-    if host.dir then readSet() end
-    stage = "import"
+    if not host.dir and tries < TRIES then again() return end
+    tries, stage = 0, "files"
+  end,
+  files = function()
+    host.files = host.files or load("files.lua")
+    setFiles = setFiles or host.files({ dir = host.dir }, { bases = { "coach" }, noun = "settings",
+      who = function() return "" end, has = function() return false end, setStatus = function() end })
+    if host.dir then
+      setFiles.recoverTmp()
+      local rows, why = setFiles.readRows("coach")
+      -- gone after the first run is odd, but costs no more than one question
+      local odd = why == "missing" and tries < 2 and setFiles.fileInfo(host.dir .. "imported.csv")
+      if odd or not rows and tries < TRIES then
+        again()
+        return
+      end
+      setUnread = not rows
+      takeSet(rows or {})
+    end
+    tries, stage = 0, "import"
   end,
   import = function()
     if host.dir and not import then import = load("import.lua", host) end
@@ -201,9 +215,10 @@ local STEPS = {
 }
 
 local function step()
+  host.retryAt = nil
   local ok, err = pcall(STEPS[stage])
   if ok then
-    host.retryAt, faultText = nil, nil
+    faultText = nil
   else
     faultText = tostring(err)
     host.retryAt = os.time() + 2
@@ -325,7 +340,8 @@ function host.wakeup(widget)
   pollFS()
   if stage ~= "ready" then return end
 
-  if asking and (tt.S.sessionLaunches > 0 or (nf.S.F and nf.S.F.maxAlt >= MIN_FLIGHT_FT)) then
+  if host.setRetryAt and os.time() >= host.setRetryAt and not inFlight() then saveSet() end
+  if asking and (tt.S.sessionLaunches > 0 or #tt.S.held > 0 or (nf.S.F and nf.S.F.maxAlt >= MIN_FLIGHT_FT)) then
     answer(set.mode)
   end
   applyRequests(widget)

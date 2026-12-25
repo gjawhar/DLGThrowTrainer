@@ -104,6 +104,7 @@ function HOSTSTUB.units() return HOSTSTUB.u or "ft" end
 function HOSTSTUB.sensorUnit(u) if not HOSTSTUB.u then HOSTSTUB.u = u end end
 function HOSTSTUB.theme() return HOSTSTUB.th end
 function HOSTSTUB.shows(m) return HOSTSTUB.show == m end
+HOSTSTUB.files = assert(loadfile("files.lua"))()
 local core   = assert(loadfile("nf_core.lua"))(HOSTSTUB)
 local draw   = assert(loadfile("nf_draw.lua"))(core)
 local config = { build = function() end }

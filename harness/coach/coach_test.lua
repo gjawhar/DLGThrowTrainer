@@ -147,7 +147,7 @@ scenario("launch while the logs still load", function()
   local t = {}
   for i = 1, 1000 do t[i] = (T0 - DAY + i) .. ",G1,100,ft,1,ok," end
   put("tt_gliders.csv", "G1,0|1,Bull Nose\n"); put("tt_launches.csv", table.concat(t, "\n") .. "\n")
-  put("imported.csv", "x\n")
+  put("imported.csv", "x\n"); put("coach.csv", "mode,tt\nunits,ft\n")
   powerOn()
   for _ = 1, 8 do R.wakeup(WG) end
   check(core("tt") and core("tt").loading(), "still loading")
