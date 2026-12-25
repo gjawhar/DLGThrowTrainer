@@ -13,7 +13,7 @@ python3 qa/sim/trace.py "$ST/scripts/ThrowTrn"
 . qa/sim/sim.sh
 [ "$(id -u)" = 0 ] && { echo "run as a normal user: root can read any file"; exit 1; }
 check() { if eval "$2"; then note "ok   $1"; else fail "$1"; fi; }
-power_cycle() { savelog; quiet reload all; LOGPOS=0; quiet press RTN; quiet wait "${1:-9000}"; }
+power_cycle() { savelog; KEYAT=1; quiet reload all; LOGPOS=0; quiet press RTN; quiet wait "${1:-9000}"; }
 rows() { grep -vc '^#' "$F/$1"; }
 same_start() { cmp -s -n "$(stat -c %s "$OUT/start-$1")" "$OUT/start-$1" "$F/$1"; }
 untouched() { for f in gliders launches events config; do check "$1: $f.csv still starts with all it held" "same_start $f.csv"; done; }
@@ -38,9 +38,9 @@ note "$(grep ',mem,' "$F/diag.csv" | tail -1)"
 check "all 440 throws loaded" "grep ',mem,' '$F/diag.csv' | tail -1 | grep -q 'launches=440'"
 
 step "MARK, then MARK again (cancel), then MARK and remove it in Review Log"
-focus; tap $MARK; tap $MARK
+focus; appkey MARK; appkey MARK
 check "a cancelled mark is a line added" "[ \$(tail -1 '$F/events.csv' | cut -c1-8) = '#unmark,' ]"
-tap $MARK; tap $REVIEW
+appkey MARK; appkey REVIEW
 quiet press ENTER; quiet wait 800; quiet press ENTER; quiet wait 1500
 shot 03-review-log
 check "a mark removed in Review Log is a line added" "[ \$(grep -c '^#unmark,' '$F/events.csv') = 2 ]"
@@ -53,7 +53,7 @@ power_cycle 12000
 shot 04-log-unreadable
 check "nothing new was made of it" "[ \$(rows gliders.csv) = 2 ] && [ -z \"\$(grep seed '$F/launches.csv' 2>/dev/null)\" ]"
 check "and the trouble log says so" "grep -q 'io_error,read launches' '$F/diag.csv'"
-focus; tap $REVIEW; quiet wait 500; shot 05-log-unreadable-review; quiet press RTN
+focus; appkey REVIEW; quiet wait 500; shot 05-log-unreadable-review; quiet press RTN
 chmod 644 "$F/launches.csv"; quiet wait 4000
 shot 06-log-back
 check "it loads by itself when the file is back" "grep -q 'io_back,read throws' '$F/diag.csv'"
@@ -68,7 +68,7 @@ shot 08-gliders-back
 
 step "the marks can't be written"
 chmod 444 "$F/events.csv"
-focus; tap $MARK; quiet wait 3000
+focus; appkey MARK; quiet wait 3000
 shot 09-cant-save
 N=$(rows events.csv)
 chmod 644 "$F/events.csv"; quiet wait 3500

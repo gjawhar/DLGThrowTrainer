@@ -156,6 +156,7 @@ local function widgetWakeup(widget)
     local okA, app = pcall(screen.new, APP_OPTS)
     if okA then widget.app = app end
   end
+  if widget and widget.app then pcall(widget.app.act) end      -- keys first, then a throw
   local ok, err = pcall(core.wakeup)
   if not ok then core.setStatus("wakeup error: " .. tostring(err)) end
 

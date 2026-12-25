@@ -70,5 +70,13 @@ tap() {
 }
 # Ethos hands a widget taps only while it has focus: the first tap gives it that,
 # and RTN takes it away again.
-focus() { tap 50 75; }
-MARK="13 23"; REVIEW="42 23"; CHANGES="87 23"       # the key row, full screen
+# The X14 has no touch screen: there ENTER gives focus and the wheel picks the key.
+KEYAT=1
+focus() { if [ "$RADIO" = X14 ]; then quiet press ENTER; quiet wait 1500; else tap 50 75; fi; }
+appkey() {   # appkey MARK|REVIEW|CHANGES: a key of the app's row, full screen
+  local n x
+  case "$1" in MARK) n=1; x=13;; REVIEW) n=2; x=42;; CHANGES) n=4; x=87;; esac
+  if [ "$RADIO" != X14 ]; then tap $x 23; return; fi
+  [ $n = $KEYAT ] || quiet turnRotaryEncoder $((n - KEYAT)); KEYAT=$n
+  quiet wait 500; quiet press ENTER; quiet wait 1500
+}

@@ -746,10 +746,16 @@ do
   -- main.lua registers the widget without loading any module: Ethos runs
   -- every installed script's main.lua at power-up, on every model.
   local realLoadfile, loaded = loadfile, {}
+  local mc                                         -- the core main.lua loaded
   loadfile = function(p, ...)
     local f, e = realLoadfile(p, ...)
-    if f then loaded[#loaded + 1] = p end         -- modules found (absolute folders are tried first)
-    return f, e
+    if not f then return f, e end
+    loaded[#loaded + 1] = p                        -- modules found (absolute folders are tried first)
+    return function(...)
+      local m = f(...)
+      if p:find("core", 1, true) then mc = m end
+      return m
+    end
   end
   local reg
   system.registerWidget = function(t) reg = t end
@@ -766,6 +772,61 @@ do
   check(w2.app and #loaded == 4, "a second widget shares them")
   drawn = {}; reg.wakeup(w1); reg.paint(w1)
   check(not sawText("error"), "the created widget wakes and paints")
+
+  -- the radio's own order: event, then wakeup, then paint
+  local V = w1.app.V
+  local skip, rt = 0, os.time
+  os.time = function(t) return t and rt(t) or rt() + skip end
+  local function wake() reg.wakeup(w1); drawn = {}; reg.paint(w1) end
+  local function press(v, x) reg.event(w1, EVT_KEY or 0, v, x or 0, 0) end
+  SIM.fm, SIM.call, SIM.altAge = 0, -100, 100
+  for _ = 1, 40 do skip = skip + 1; wake() end
+  local S = mc.S
+  check(S.ready and not mc.loading() and #S.launches > 0, "loaded through main.lua (" .. #S.launches .. " throws)")
+  -- the callout's edge comes with the NEXT wakeup, a key can come just before it
+  local function flown(h)
+    SIM.fm = 2; skip = skip + 1; wake(); SIM.fm = 3; skip = skip + 1; wake()
+    SIM.fm, SIM.altPeak, SIM.call = 0, h, 100
+  end
+  local function landed() SIM.call = -100; for _ = 1, 6 do skip = skip + 1; wake() end end
+  local function shown(f)                          -- what a paint would be given
+    S.painting = true; local v = f(mc.stats(12)); S.painting = false; return v
+  end
+  local nl, ne = #S.launches, #S.events
+  flown(201); wake()
+  check(#S.launches == nl + 1 and shown(function(s) return s.last.h end) == 201, "a throw is counted by the wakeup that records it")
+  landed()
+  S.cfg.window = 5; wake()
+  check(shown(function(s) return s.windowTarget end) == 5, "a changed setting is counted by the next wakeup")
+  S.cfg.window = 20; wake()
+  local u = S.unit; local other = u == "m" and "ft" or "m"; S.unit = other; wake()
+  check(shown(function(s) return s.unit end) == other and S.unit == other, "and a changed unit"); S.unit = u; wake()
+  V.screen, V.focus = 1, 1
+  flown(202); press(KEY_ENTER_BREAK); wake(); landed()
+  check(#S.events == ne + 1 and S.events[#S.events].grp == S.launches[#S.launches].grp and S.launches[#S.launches].h == 202,
+    "MARK just before a throw: the throw opens the new set")
+  V.screen, V.focus = 1, 2; press(KEY_ENTER_BREAK); wake()
+  check(V.screen == 4, "Review Log by key through main.lua")
+  V.logSel, V.logTop = 1, 1
+  local at
+  for i = 1, 3 do
+    V.logSel = i; V.logRemoveArmed = false; press(KEY_ENTER_BREAK); wake()
+    if V.logRemoveArmed then at = i break end
+  end
+  SIM.fm = 2; skip = skip + 1; wake(); SIM.fm = 3; skip = skip + 1; wake()
+  V.screen, V.logSel, V.logRemoveArmed = 4, at or 1, true
+  SIM.fm, SIM.altPeak, SIM.call = 0, 203, 100
+  press(KEY_ENTER_BREAK); wake(); landed()
+  local n = #S.launches
+  check(at and S.launches[n].h == 203 and S.launches[n - 1].h == 201,
+    "removing the newest throw just before another lands removes the right one (" .. S.launches[n - 1].h .. ", " .. S.launches[n].h .. ")")
+  V.screen, V.focus = 1, 1
+  press(KEY_ENTER_BREAK); wake()
+  ne = #S.events
+  flown(204); V.screen = 1; press(KEY_ENTER_BREAK); wake(); landed()
+  check(#S.events == ne - 1, "cancelling a mark just before a throw cancels it")
+  check(not reg.event(w1, EVT_KEY or 0, KEY_RTN_FIRST, 0, 0), "RTN on the main screen still leaves the widget")
+  os.time = rt
 
   -- a module that will not load: the cell says so, and it recovers
   os.rename("core.lua", "core.lua.bak")

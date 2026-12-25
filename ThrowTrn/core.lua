@@ -2315,7 +2315,9 @@ function core.finishRevert()
     touchedFMs[a.fm] = true
   end
 
-  local e = addEvent("revert", { revertToGrp = S.revertTarget.grp })
+  local to = S.revertTarget.grp
+  S.revertTarget = nil                      -- first: an error below must not log it twice
+  local e = addEvent("revert", { revertToGrp = to })
   S.baselineGrp = e.grp
 
   for i = 1, #finals do
@@ -2327,7 +2329,6 @@ function core.finishRevert()
   end
   for fm in pairs(touchedFMs) do S.pendingByFM[fm] = nil end
 
-  S.revertTarget = nil
   -- Discard any edge the revert's own trim-matching adjustments raised --
   -- see core.consumeSetupJustDetected's own comment; without this, backing
   -- out to Main right after a completed revert could immediately bounce

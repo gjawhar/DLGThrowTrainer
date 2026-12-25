@@ -16,12 +16,12 @@ cmd getModelJson "$OUT/model.json" > /dev/null 2>&1
 layout full_screen 1; quiet wait 4000
 IFS=, read -r GID MID NAME < "$F/gliders.csv"
 python3 qa/sim/card.py "$F" "$GID" "$MID" "QA PLANE" "$PER"
-FROM=$(wc -l < "$OUT/sim.log")
+KEYAT=1; FROM=$(wc -l < "$OUT/sim.log")
 quiet reload all; quiet press RTN; quiet wait 15000
 AFTER=$(wc -l < "$OUT/sim.log")
-focus; tap $REVIEW; quiet press RTN; quiet wait 1000
-focus; tap $CHANGES; quiet press RTN; quiet wait 1000
-focus; tap $MARK; tap $MARK
+focus; appkey REVIEW; quiet press RTN; quiet wait 1000
+focus; appkey CHANGES; quiet press RTN; quiet wait 1000
+focus; appkey MARK; appkey MARK
 tally() { sed -E 's/^[0-9]+ +//' | grep -E "QA |Max instr" | sort | uniq -c | sort -rn | head -12; }
 note "power-up:"; tail -n +"$FROM" "$OUT/sim.log" | head -n $((AFTER - FROM)) | tally >> "$OUT/summary.txt"
 note "keys:"; tail -n +"$AFTER" "$OUT/sim.log" | tally >> "$OUT/summary.txt"

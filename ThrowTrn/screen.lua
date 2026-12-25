@@ -1156,13 +1156,10 @@ function screen.new(opts)
     return logRowsCache
   end
 
-  -- Called from wakeup (uncapped in practice): builds the Review Log rows
-  -- after the log changed. The paint only ever reads the cache; one that comes
-  -- before this shows the rows as they were (Ethos 26.2.1 cut that paint off
-  -- at 440 throws when it built them itself).
-  -- It also does what the keys asked for (see `later`) and finishes a revert:
-  -- both count the log, which Ethos allows in a wakeup only.
-  function self.prepare()
+  -- Does what the keys asked for since the last wakeup (see `later`). main.lua
+  -- calls it BEFORE core.wakeup: a key pressed ahead of a throw must act ahead
+  -- of it, or removing the newest throw would remove the one just flown.
+  function self.act()
     core.S.painting = false
     local todo = V.todo
     V.todo = {}
@@ -1170,6 +1167,15 @@ function screen.new(opts)
       local ok, err = pcall(todo[i])
       if not ok then core.setStatus("event error: " .. tostring(err)) end
     end
+  end
+
+  -- Called from wakeup (uncapped in practice): builds the Review Log rows
+  -- after the log changed. The paint only ever reads the cache; one that comes
+  -- before this shows the rows as they were (Ethos 26.2.1 cut that paint off
+  -- at 440 throws when it built them itself).
+  -- It also finishes a revert, which counts the log: a wakeup may, a paint not.
+  function self.prepare()
+    self.act()
     -- Once every trim matches its target the revert is done. It is logged the
     -- moment that's true, but the screen STAYS in the green "done" state --
     -- RTN or the next throw returns to Main (pilot's call 2026-10: the old
