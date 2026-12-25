@@ -269,6 +269,7 @@ end
 -- top edge -- the margin is sized to exactly fit the peak bar's label.
 function draw.strip(x, y, w, h, bars, m, p)
   if #bars == 0 then
+    if core.logUnread() then return end    -- the status line says why it is empty
     lcd.color(p.dim)
     draw.textAt(x, y + math.floor(h / 2) - m.th, "no throws yet", w)
     return

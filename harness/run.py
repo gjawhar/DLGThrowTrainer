@@ -5,7 +5,8 @@ the repo's own Files/ (or the simulator's) is ever touched.
     pip3 install lupa     # once; no system Lua needed
     python3 harness/run.py
 """
-import lupa, os, shutil, sys, tempfile
+import os, shutil, sys, tempfile
+import lupa.lua54 as lupa        # the radio runs Lua 5.4; plain lupa is 5.5
 
 here = os.path.dirname(os.path.abspath(__file__))
 src  = os.path.join(here, "..", "ThrowTrn")
@@ -25,6 +26,11 @@ run = tempfile.mkdtemp(prefix="tt_run_")
 os.mkdir(os.path.join(run, "Files"))
 for f in files:
     shutil.copy(os.path.join(src, f), run)
-shutil.copy(os.path.join(here, "test.lua"), run)
+for f in ("test.lua", "storage_test.lua"):
+    shutil.copy(os.path.join(here, f), run)
 os.chdir(run)
+# storage faults first: test.lua ends the process
+src54 = open("storage_test.lua", encoding="utf-8").read()
+if not lupa.LuaRuntime(unpack_returned_tuples=True).execute(src54):
+    sys.exit(1)
 lua.execute(open("test.lua", encoding="utf-8").read())

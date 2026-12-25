@@ -4,7 +4,7 @@
 
 local core = {}
 
-core.VERSION = "2.1.4"
+core.VERSION = "2.1.5"
 core.APP = "thrwtrn"          -- main.lua checks it: never run a sibling app's core.lua
 
 -- ---------------------------------------------------------------- constants
@@ -63,6 +63,14 @@ local S = {
   events     = {},              -- active glider only, oldest first
   sessionLaunches = 0,          -- appended during this power-on
   sessionEvents   = 0,
+  seen       = {},              -- files read or written this power-on: one of
+                                -- these gone "missing" is a card fault
+  stranded   = {},              -- files whose new copy is still in the .tmp
+  torn       = {},              -- files whose last append broke off
+  held       = {},              -- throws waiting for the log to be readable
+  readFail   = nil,             -- { what, since } while a file can't be read
+  cfgPending = false,           -- config.csv not read yet, S.cfg is defaults
+  cfgSave    = nil,             -- { gid, cfg } settings still to be written
   seq        = 0,               -- append order within this power-on
   dir        = nil,             -- resolved Files/ path, nil = no persistence
   ioError    = nil,
@@ -285,12 +293,43 @@ end
 -- was the limit on an X20 Pro (2026-12-01): the whole-file reads held the
 -- text twice, plus every line.
 local CHUNK = 2048
+local unstrand                      -- see rewrite
+
+-- Is the file on the card, and how big (nil without os.stat)? Asked both ways
+-- before "no": a wrong "missing" is what makes an app start from nothing. Size
+-- -1 = os.stat has worked this session but not now, so a short read could pass
+-- unseen: callers take that as a failed read.
+local function fileInfo(p)
+  if os.stat then
+    local ok, st = pcall(os.stat, p)
+    if ok and st then
+      S.statOk = true
+      return true, type(st) == "table" and tonumber(st.size) or nil
+    end
+  end
+  local f = io.open(p, "r")
+  if f then f:close() return true, S.statOk and -1 or nil end
+  return false, nil
+end
+
+-- AN UNREADABLE FILE IS AN ERROR, NEVER "EMPTY" (2.1.5). Until then a failed
+-- open looked like a file with no rows, and undo wrote that nothing back over
+-- every glider's throws. The third return value says how the read went:
+-- false = all of it, "missing" = there is no such file, anything else = the
+-- file is there (or was, this session) and could not be read in full.
 local function openLines(base)
   local p = path(base)
-  local f = p and io.open(p, "r")
-  if not f then return function() return nil end, function() end, function() return false end end
+  if not p then return function() return nil end, function() end, function() return false end end
+  if S.stranded[base] then unstrand(base) end
+  local there, size = fileInfo(p)
+  local f = there and io.open(p, "r")
+  if not f then
+    local why = there and "open failed" or (S.seen[base] and "vanished" or "missing")
+    return function() return nil end, function() end, function() return why end
+  end
+  S.seen[base] = true
   local queue, qi, qn = {}, 1, 0
-  local rest, eof, failed = "", false, false
+  local rest, eof, failed, got = "", false, false, 0
   local function close()
     if f then pcall(function() f:close() end) f = nil end
     eof = true
@@ -313,10 +352,15 @@ local function openLines(base)
       else
         local ok, chunk = pcall(function() return f:read(CHUNK) end)
         if not ok then
-          core.setStatus("read error (" .. base .. "): " .. tostring(chunk))
-          failed, chunk, rest = true, nil, ""
+          failed, chunk, rest = "read failed", nil, ""
         end
-        if not chunk or chunk == "" or #chunk < CHUNK then close() end
+        got = got + (chunk and #chunk or 0)
+        if not chunk or chunk == "" or #chunk < CHUNK then
+          close()
+          if not failed and size and (size < 0 or got < size) then
+            failed, chunk, rest = "short read " .. got .. "/" .. size, nil, ""
+          end
+        end
         if chunk and chunk ~= "" then
           local data, last = rest .. chunk, nil
           qi, qn = 1, 0
@@ -332,13 +376,16 @@ local function openLines(base)
   return nextLine, close, function() return failed end
 end
 
--- Every data line, split. A read that fails part way returns no rows, as
--- the whole-file read did, so no caller rewrites a file from half of it.
+-- Every data line, split. Returns the rows; {}, "missing" when there is no
+-- such file; nil and the reason when it could not be read in full. A caller
+-- that is going to write the file back must stop on nil.
 local function readRows(base)
   local rows = {}
   local nextLine, _, failed = openLines(base)
   for line in nextLine do rows[#rows + 1] = splitLine(line) end
-  if failed() then return {} end
+  local why = failed()
+  if why == "missing" then return {}, why end
+  if why then return nil, why end
   return rows
 end
 
@@ -380,36 +427,125 @@ end
 local function appendRow(base, fields)
   local p = path(base)
   if not p then return false end
-  local f = io.open(p, "a")
-  if not f then
+  if S.stranded[base] then unstrand(base) end
+  local f = not S.stranded[base] and io.open(p, "a")     -- never start a second file
+  local text = table.concat(fields, ",") .. "\n"
+  -- the last append broke off part way: start a new line, or this row would
+  -- be glued to that stump and lost with it
+  if S.torn[base] then text = "\n" .. text end
+  local ok, res = false, nil
+  if f then
+    ok, res = pcall(function() return f:write(text) end)
+    pcall(function() f:close() end)
+    ok = ok and res ~= false
+    S.torn[base] = not ok or nil
+  end
+  if not ok then
     S.ioError = "append " .. base
     if diag and base ~= "diag" then diag("io_error", "append " .. base) end
     return false
   end
-  f:write(table.concat(fields, ",") .. "\n")
-  f:close()
+  S.seen[base] = true
   clearWriteError()
   return true
 end
 
--- Whole-file rewrite. Used by undo and erase, both of which must drop rows
--- belonging to the active glider while preserving every other glider's.
+-- rows into file p; true only when every byte is known to have landed (as far
+-- as this firmware can tell: without os.stat the size can't be checked).
+local function writeRows(p, rows)
+  local f = io.open(p, "w")
+  if not f then return false end
+  local bytes = 0
+  local ok, fine = pcall(function()
+    for i = 1, #rows do
+      local r = rows[i]
+      local l = (type(r) == "string" and r or table.concat(r, ",")) .. "\n"   -- a row, or a raw line
+      bytes = bytes + #l
+      if f:write(l) == false then return false end
+    end
+    return true
+  end)
+  local closed = pcall(function() f:close() end)
+  if not (ok and fine and closed) then return false end
+  local there, size = fileInfo(p)
+  return there and (size == nil or size == bytes)
+end
+
+-- Whole-file rewrite, for undo, erase and the like, which drop rows of the
+-- active glider and must keep every other glider's. Written to a .tmp first
+-- and swapped in only once that is complete, so a write that fails, or a
+-- radio switched off half way, leaves the old file (or the finished .tmp,
+-- which recoverTmp puts back at the next power-up).
 local function rewrite(base, keptRows)
   local p = path(base)
   if not p then return false end
-  local f = io.open(p, "w")
-  if not f then
+  local tmp = S.dir .. base .. ".tmp"
+  local ok = writeRows(tmp, keptRows)
+  if ok then
+    local swapped = false
+    if os.rename then
+      if os.remove then pcall(os.remove, p) end
+      local rok, res = pcall(os.rename, tmp, p)
+      swapped = (rok and res) or not fileInfo(tmp)
+    end
+    if not swapped then              -- no usable rename: write it directly
+      if writeRows(p, keptRows) then
+        if os.remove then pcall(os.remove, tmp) end
+      elseif os.remove then          -- the .tmp is the only whole copy now
+        pcall(os.remove, p)
+        S.stranded[base] = true
+      end
+    end
+  elseif os.remove then
+    pcall(os.remove, tmp)
+  end
+  if not ok then
     S.ioError = "rewrite " .. base
     if diag and base ~= "diag" then diag("io_error", "rewrite " .. base) end
     return false
   end
-  for i = 1, #keptRows do
-    local r = keptRows[i]
-    f:write((type(r) == "string" and r or table.concat(r, ",")) .. "\n")   -- a row, or a raw line
-  end
-  f:close()
+  S.seen[base] = true
   clearWriteError()
   return true
+end
+
+-- Puts back the .tmp that a rewrite of this session could not swap in.
+unstrand = function(base)
+  local p = path(base)
+  if pcall(os.rename, S.dir .. base .. ".tmp", p) and fileInfo(p) then S.stranded[base] = nil end
+end
+
+-- A .tmp left on the card means the radio went off inside a rewrite. With the
+-- real file gone the .tmp is the complete new one; otherwise it is scrap.
+local function recoverTmp()
+  if not (S.dir and os.rename and os.remove) then return end
+  for _, base in ipairs({ "launches", "events", "gliders", "config" }) do
+    local tmp, p = S.dir .. base .. ".tmp", path(base)
+    if fileInfo(tmp) then
+      if fileInfo(p) then pcall(os.remove, tmp)
+      else pcall(os.rename, tmp, p); S.recovered = base end
+    end
+  end
+end
+
+-- For undo and the rest: the rows of a file about to be rewritten, or nil when
+-- they can't be had. "Missing" only counts as empty when nothing in memory
+-- came from it. With no Files/ folder at all the app runs from memory.
+local function rowsToEdit(base)
+  if not S.dir then return {} end
+  local rows, why = readRows(base)
+  if why == "missing" and #(S[base] or {}) > 0 then rows = nil end
+  if not rows and diag then diag("io_error", "read " .. base .. " " .. tostring(why)) end
+  return rows
+end
+local function saveRows(base, rows) return not S.dir or rewrite(base, rows) end
+
+-- What a refused undo, cancel, erase or mark says. Nothing was changed, in
+-- memory or on the card, so the pilot can simply try again.
+local function refuse(why)
+  core.setStatus(why == "write" and "can't save - nothing changed"
+                 or "can't read saved throws - nothing changed")
+  return false
 end
 
 core.readRows = readRows
@@ -510,40 +646,53 @@ end
 -- storage. Storage travels with a cloned model and so cannot distinguish a
 -- clone from its original; a clone receives a fresh receiver number, so it
 -- simply will not be found here and is minted a new id automatically.
--- Returns true when this glider has never been seen before (a fresh mint,
--- not a rename of an existing one) -- the caller uses that to decide
--- whether to seed demo data, see loadIdentityData below.
-local function bindIdentity()
+-- Returns "new" when this glider has never been seen before (a fresh mint, not
+-- a rename of an existing one), "known" when it has, and nil plus the reason
+-- when gliders.csv could not be read: S.gid is then nil and the caller tries
+-- again (see "boot load"). Guessing "new" there cost the glider its history
+-- for good, because the new id was written over the old one (fixed in 2.1.5).
+-- A gliders.csv that is missing beside other data files is suspect too;
+-- acceptMissing says it has been given its chances.
+local function bindIdentity(acceptMissing)
   S.modelId = modelIdString()
   S.name    = modelName()
+  S.gid     = nil
 
-  local rows = readRows("gliders")
-  local byBoth, byId, changed = nil, nil, false
+  local rows, why = readRows("gliders")
+  if not rows then return nil, why end
+  if why == "missing" and not acceptMissing then
+    for _, base in ipairs({ "launches", "events", "config" }) do
+      if fileInfo(path(base)) then return nil, why end
+    end
+  end
+  local byBoth, byId = nil, nil
 
   for i = 1, #rows do
     local r = rows[i]
     if r[2] == S.modelId then
       byId = byId or r
-      if r[3] == S.name then byBoth = r end
+      if r[3] == S.name then byBoth = byBoth or r end   -- the oldest row wins
     end
   end
 
   local hit = byBoth or byId
-  local fresh = not hit
   if hit then
     S.gid = hit[1]
     if hit[3] ~= S.name then       -- renamed: refresh the readable name only
       hit[3] = S.name
-      changed = true
+      rewrite("gliders", rows)
     end
-  else
-    S.gid = "G" .. tostring(os.time()) .. "-" .. string.gsub(S.modelId, "|", "_")
-    rows[#rows + 1] = { S.gid, S.modelId, S.name }
-    changed = true
+    return "known"
   end
-
-  if changed then rewrite("gliders", rows) end
-  return fresh
+  S.gid = "G" .. tostring(os.time()) .. "-" .. string.gsub(S.modelId, "|", "_")
+  local row = { S.gid, S.modelId, S.name }
+  if why == "missing" then
+    appendRow("gliders", row)      -- never replaces a file we failed to see
+  else
+    rows[#rows + 1] = row
+    rewrite("gliders", rows)
+  end
+  return "new"
 end
 
 -- ---------------------------------------------------------------- sources
@@ -698,11 +847,34 @@ core.sourcesSummary = sourcesSummary
 
 -- ---------------------------------------------------------------- config io
 
+-- A read that keeps failing: one diag row when it starts, one when it ends,
+-- and the text core.status() shows meanwhile.
+local function readFailed(what, base, why)
+  if S.readFail and S.readFail.what == what then return end
+  S.readFail = { what = what, since = os.time() }
+  diag("io_error", "read " .. base .. " " .. tostring(why))
+end
+local function readWorked(what)
+  if not (S.readFail and S.readFail.what == what) then return end
+  diag("io_back", "read " .. what .. " after=" .. (os.time() - S.readFail.since) .. "s")
+  S.readFail = nil
+end
+
+-- While config.csv can't be read S.cfg is the defaults, S.cfgPending is set and
+-- pollConfig keeps trying; a setting changed meanwhile (it differs from
+-- S.cfgBase) is kept on top of what the file says once it is read.
 local function loadConfig()
+  local edits = {}
+  if S.cfgPending and S.cfgPending == S.modelId then
+    for k, v in pairs(S.cfg) do
+      if S.cfgBase[k] ~= v then edits[k] = v end
+    end
+  end
   S.cfg = defaults()
   local gid = core.configGid()
-  local rows = readRows("config")
-  for i = 1, #rows do
+  local rows, why
+  if gid then rows, why = readRows("config") end
+  for i = 1, #(rows or {}) do
     local r = rows[i]
     if r[1] == gid then
       local key, raw = r[2], r[3]
@@ -713,24 +885,60 @@ local function loadConfig()
     end
   end
   applyUnitDefaults()
+  S.cfgBase = {}
+  for k, v in pairs(S.cfg) do S.cfgBase[k] = v end
+  for k, v in pairs(edits) do S.cfg[k] = v end
+  S.cfgRetryAt = os.time() + 1
+  if not rows then
+    S.cfgPending = S.modelId
+    if gid then readFailed("settings", "config", why) end
+    return
+  end
+  S.cfgPending = false
+  readWorked("settings")
+  if next(edits) then core.saveConfig() end
 end
 
-function core.saveConfig()
-  local gid = core.configGid()
-  local rows = readRows("config")
+local function writeConfig(gid, cfg)
+  local rows, why = readRows("config")
+  if not rows then return false end        -- other gliders' settings are in there
   local kept = {}
   for i = 1, #rows do
     if rows[i][1] ~= gid then kept[#kept + 1] = rows[i] end
   end
   local d = defaults()
-  for k, v in pairs(S.cfg) do
+  for k, v in pairs(cfg) do
     -- Only persist genuine departures from the defaults, so a later default
     -- change is picked up rather than frozen by an old write.
     if v ~= nil and v ~= d[k] and type(v) ~= "table" then
       kept[#kept + 1] = { gid, k, tostring(v) }
     end
   end
-  rewrite("config", kept)
+  if why ~= "missing" then return rewrite("config", kept) end
+  -- No config.csv: add to it rather than replace it. If it was there after all
+  -- nothing is lost, and the later row wins when it is read.
+  for i = 1, #kept do
+    if not appendRow("config", kept[i]) then return false end
+  end
+  return true
+end
+
+function core.saveConfig()
+  if not S.dir or S.cfgPending then return end   -- pending: loadConfig saves the edits
+  S.cfgSave = { gid = core.configGid(), cfg = S.cfg }
+  S.cfgRetryAt = os.time() + 1
+  if writeConfig(S.cfgSave.gid, S.cfgSave.cfg) then S.cfgSave = nil end
+end
+
+-- Once a second while settings are still to be read or written.
+local function pollConfig()
+  if not (S.cfgPending or S.cfgSave) or os.time() < (S.cfgRetryAt or 0) then return end
+  S.cfgRetryAt = os.time() + 1
+  if S.cfgSave and writeConfig(S.cfgSave.gid, S.cfgSave.cfg) then S.cfgSave = nil end
+  if S.cfgPending and S.gid then
+    loadConfig()
+    if not S.cfgPending then core.resolveRxSource() end
+  end
 end
 
 core.loadConfig = loadConfig
@@ -810,7 +1018,9 @@ end
 
 -- Finishes a boot load still in progress, synchronously. Every function
 -- that changes the log calls it first, so nothing is added to a half-loaded
--- log and then overwritten when the load ends. Assigned in "boot load".
+-- log and then overwritten when the load ends. False when the log can't be
+-- read right now: the caller must then leave everything as it is. Assigned in
+-- "boot load".
 local ensureLoaded
 
 -- ---------------------------------------------------------------- grouping
@@ -1125,13 +1335,21 @@ function core.setStatus(text)
   S.statusAt = os.time()
 end
 
+-- The log is there but can't be read: an empty screen must not claim "no throws".
+function core.logUnread() return S.readFail ~= nil and S.readFail.what == "throws" end
+
+-- Second value true: a fault, to be drawn in the warning colour.
 function core.status()
-  if not S.status then return S.load and "loading throw log" or nil end
-  if os.time() - (S.statusAt or 0) > STATUS_SEC then
-    S.status = nil
-    return nil
+  if S.status and os.time() - (S.statusAt or 0) > STATUS_SEC then S.status = nil end
+  if S.status then return S.status end
+  -- one slow read is not worth a warning: it says "loading" for the first 2 s
+  local rf = S.readFail
+  if rf and os.time() - rf.since >= 2 then
+    local n = #S.held
+    return "can't read saved " .. rf.what .. " - retrying"
+      .. (n > 0 and string.format(" (%d throw%s waiting)", n, n == 1 and "" or "s") or ""), true
   end
-  return S.status
+  return S.load and "loading throw log" or nil
 end
 
 -- ---------------------------------------------------------------- haptic
@@ -1148,7 +1366,8 @@ core.haptic = haptic
 local function trim()
   if #S.launches <= LOG_CAP then return end
   local drop = #S.launches - LOG_CAP
-  local rows = readRows("launches")
+  local rows = rowsToEdit("launches")
+  if not rows then return end               -- the next throw tries again
   local gid = core.activeGid()
   local kept, seen = {}, 0
   for i = 1, #rows do
@@ -1159,43 +1378,78 @@ local function trim()
       kept[#kept + 1] = rows[i]
     end
   end
-  rewrite("launches", kept)
+  if not saveRows("launches", kept) then return end
   for _ = 1, drop do table.remove(S.launches, 1) end
+end
+
+-- Takes the active glider's rows out of both log files. Both are read before
+-- either is written, so a file that can't be read changes nothing.
+-- Returns true, or false and "read" / "write".
+local function dropGliderRows()
+  local gid, kept = S.gid, {}
+  for _, base in ipairs({ "launches", "events" }) do
+    local rows = rowsToEdit(base)
+    if not rows then return false, "read" end
+    kept[base] = {}
+    for i = 1, #rows do
+      if rows[i][2] ~= gid then kept[base][#kept[base] + 1] = rows[i] end
+    end
+  end
+  if saveRows("launches", kept.launches) and saveRows("events", kept.events) then return true end
+  return false, "write"
 end
 
 -- If the only data on file is the seed sample (see core.seedDemo), the
 -- first genuine capture wipes it before doing anything else, so a 50ft
--- demo throw can never end up averaged in with a real flight.
+-- demo throw can never end up averaged in with a real flight. False when the
+-- files couldn't be read or written: the throw then waits (see holdThrow).
 local function purgeSeedIfPresent()
   local hasSeed = false
   for i = 1, #S.launches do
     if S.launches[i].seed then hasSeed = true break end
   end
-  if not hasSeed then return end
-
-  local gid = S.gid
-  for _, base in ipairs({ "launches", "events" }) do
-    local rows = readRows(base)
-    local kept = {}
-    for i = 1, #rows do
-      if rows[i][2] ~= gid then kept[#kept + 1] = rows[i] end
-    end
-    rewrite(base, kept)
-  end
+  if not hasSeed then return true end
+  if not dropGliderRows() then return false end
   S.launches, S.events = {}, {}
   S.sessionLaunches, S.sessionEvents = 0, 0
   deriveBaselineGrp()
   core.setStatus("sample data cleared - tracking real throws")
+  return true
+end
+
+-- A throw flown while the log can't be read is kept here, with its own time,
+-- and recorded by pollHeld once it can: writing it blind would put it in the
+-- wrong set, or under no glider at all. Lost only if the radio is switched off
+-- first. The model id keeps it with the plane that flew it.
+local function holdThrow(height, unit, ts)
+  S.held[#S.held + 1] = { h = height, u = unit, ts = ts, modelId = S.modelId }
+  S.heldRetryAt = os.time() + 1
+  diag("held", string.format("h=%s waiting=%d", tostring(height), #S.held))
+  return "held"
+end
+
+local function pollHeld()
+  if #S.held == 0 or S.load or os.time() < (S.heldRetryAt or 0) then return end
+  local list = S.held
+  S.held = {}
+  for i = 1, #list do
+    local t = list[i]
+    if t.modelId == S.modelId then
+      local st = core.recordLaunch(t.h, t.u, t.ts)
+      if st ~= "held" then diag("throw", string.format("h=%d %s was held, %s", t.h, t.u, tostring(st))) end
+    else S.held[#S.held + 1] = t end
+  end
 end
 
 -- THE INJECTION SEAM. The real capture path calls this and only this.
 function core.recordLaunch(height, unit, ts)
-  ensureLoaded()
   if not height then return nil end
-  purgeSeedIfPresent()
   height = math.floor(height + 0.5)
   ts = ts or os.time()
   unit = unit or S.unit
+  if height > 0 and not (ensureLoaded() and purgeSeedIfPresent()) then
+    return holdThrow(height, unit, ts)
+  end
 
   -- A peak of zero (or less) is never a throw, whatever the floor: with
   -- the floor at 0 for yard testing, bench presses of the launch button
@@ -1253,7 +1507,7 @@ end
 -- glider the moment any seeded launch is found, which is safe here since
 -- a fresh/all-seed log can't have a real event to lose yet.
 function core.seedDemo(n, minHeight, maxHeight)
-  ensureLoaded()
+  if not ensureLoaded() then return refuse("read") end
   if #S.launches > 0 then
     core.setStatus("erase real data first")
     return false
@@ -1297,8 +1551,9 @@ end
 -- mark's own group this reverted back to (see core.finishRevert). Every
 -- other kind ("change", "power") passes no extra, so those rows' trailing
 -- columns just come out blank, same as every pre-2.0 row already on disk.
+-- Returns nil, with nothing added, when the log can't be read right now.
 local function addEvent(kind, extra)
-  ensureLoaded()
+  if not ensureLoaded() then return nil end
   local grp = core.currentGroup() + 1
   local ts = os.time()
   S.seq = S.seq + 1
@@ -1328,20 +1583,22 @@ end
 -- One entry point for the key and the switch, so behaviour cannot depend on
 -- how CHANGE was triggered.
 function core.change()
+  if not ensureLoaded() then return refuse("read") end
   if core.isArmed() then
     -- Second press while armed cancels: a change with no throws under it
     -- carries no information, so nothing is lost.
     local e = S.events[#S.events]
-    table.remove(S.events)
-    if S.sessionEvents > 0 then S.sessionEvents = S.sessionEvents - 1 end
-    local rows = readRows("events")
+    local rows = rowsToEdit("events")
+    if not rows then return refuse("read") end
     for i = #rows, 1, -1 do
       if rows[i][2] == core.activeGid() and tonumber(rows[i][4]) == e.grp then
         table.remove(rows, i)
         break
       end
     end
-    rewrite("events", rows)
+    if not saveRows("events", rows) then return refuse("write") end
+    table.remove(S.events)
+    if S.sessionEvents > 0 then S.sessionEvents = S.sessionEvents - 1 end
     haptic(". .")
     core.setStatus("change cancelled")
     return "cancelled"
@@ -1383,57 +1640,75 @@ function core.undoTarget()
   return nil
 end
 
+-- The files are read and written first and memory follows only when that
+-- worked. Until 2.1.5 it was the other way round, and a launches.csv that
+-- could not be read at that moment was written back empty: every throw of
+-- every glider gone.
 function core.undo()
-  ensureLoaded()
+  if not ensureLoaded() then return refuse("read") end
   local t = core.undoTarget()
   if not t then return false end
   local gid = core.activeGid()
-  core.touch()
 
   if t.kind == "launch" then
+    local rows = rowsToEdit("launches")
+    if not rows then return refuse("read") end
+    -- this very throw, not just the glider's last row: if its own save had
+    -- failed, the last row is an older throw
+    for i = #rows, 1, -1 do
+      local r = rows[i]
+      if r[2] == gid and tonumber(r[1]) == t.rec.ts and tonumber(r[3]) == t.rec.h then
+        table.remove(rows, i)
+        if not saveRows("launches", rows) then return refuse("write") end
+        break
+      end
+    end
     table.remove(S.launches)
     S.sessionLaunches = S.sessionLaunches - 1
-    local rows = readRows("launches")
-    for i = #rows, 1, -1 do
-      if rows[i][2] == gid then table.remove(rows, i) break end
-    end
-    rewrite("launches", rows)
+    core.touch()
     core.setStatus("throw removed")
   else
     local g = t.rec.grp
+    local evRows, laRows = rowsToEdit("events"), rowsToEdit("launches")
+    if not (evRows and laRows) then return refuse("read") end
+    local before = {}
+    for i = 1, #evRows do before[i] = table.concat(evRows[i], ",") end
+
+    for i = #evRows, 1, -1 do
+      if evRows[i][2] == gid and tonumber(evRows[i][4]) == g then
+        table.remove(evRows, i)
+        break
+      end
+    end
+    -- Merging adjacent groups requires renumbering everything above.
+    for i = 1, #evRows do
+      if evRows[i][2] == gid then
+        local rg = tonumber(evRows[i][4]) or 1
+        if rg > g then evRows[i][4] = tostring(rg - 1) end
+      end
+    end
+    local moved = false
+    for i = 1, #laRows do
+      if laRows[i][2] == gid then
+        local rg = tonumber(laRows[i][5]) or 1
+        if rg >= g then laRows[i][5] = tostring(rg - 1); moved = true end
+      end
+    end
+    if not saveRows("events", evRows) then return refuse("write") end
+    if moved and not saveRows("launches", laRows) then
+      rewrite("events", before)              -- the two files must agree on set numbers
+      return refuse("write")
+    end
+
     table.remove(S.events)
     S.sessionEvents = S.sessionEvents - 1
-    -- Merging adjacent groups requires renumbering everything above.
     for i = 1, #S.launches do
       if S.launches[i].grp >= g then S.launches[i].grp = S.launches[i].grp - 1 end
     end
     for i = 1, #S.events do
       if S.events[i].grp > g then S.events[i].grp = S.events[i].grp - 1 end
     end
-
-    local rows = readRows("events")
-    for i = #rows, 1, -1 do
-      if rows[i][2] == gid and tonumber(rows[i][4]) == g then
-        table.remove(rows, i)
-        break
-      end
-    end
-    for i = 1, #rows do
-      if rows[i][2] == gid then
-        local rg = tonumber(rows[i][4]) or 1
-        if rg > g then rows[i][4] = tostring(rg - 1) end
-      end
-    end
-    rewrite("events", rows)
-
-    rows = readRows("launches")
-    for i = 1, #rows do
-      if rows[i][2] == gid then
-        local rg = tonumber(rows[i][5]) or 1
-        if rg >= g then rows[i][5] = tostring(rg - 1) end
-      end
-    end
-    rewrite("launches", rows)
+    core.touch()
     deriveBaselineGrp()
     core.setStatus("change removed")
   end
@@ -1453,16 +1728,9 @@ end
 -- Filtered delete, not a file deletion: every other glider's history survives,
 -- and the gliders.csv row stays so name, id and settings persist.
 function core.erase()
-  ensureLoaded()
-  local gid = core.activeGid()
-  for _, base in ipairs({ "launches", "events" }) do
-    local rows = readRows(base)
-    local kept = {}
-    for i = 1, #rows do
-      if rows[i][2] ~= gid then kept[#kept + 1] = rows[i] end
-    end
-    rewrite(base, kept)
-  end
+  if not ensureLoaded() then return refuse("read") end
+  local ok, why = dropGliderRows()
+  if not ok then return refuse(why) end
   S.launches, S.events = {}, {}
   S.sessionLaunches, S.sessionEvents = 0, 0
   deriveBaselineGrp()
@@ -1769,6 +2037,7 @@ end
 -- armed with no throws under it, which would just orphan an empty set.
 -- Returns true on success; the caller shows the status either way.
 function core.acceptBaseline()
+  if not ensureLoaded() then return refuse("read") end
   if core.hasPendingSetup() then
     core.setStatus("throw to confirm the pending change first")
     return false
@@ -1996,7 +2265,7 @@ end
 -- change already sitting in the OTHER mode (nothing to do with this
 -- revert) must survive, not get silently discarded here.
 function core.finishRevert()
-  if not S.revertTarget then return end
+  if not S.revertTarget or not ensureLoaded() then return end
   local finals, touchedFMs = {}, {}
   for i = 1, #S.revertTarget.axes do
     local a = S.revertTarget.axes[i]
@@ -2085,6 +2354,7 @@ local function captureThrow(via)
     return
   end
   local st = core.recordLaunch(peak, S.unit, os.time())
+  if st == "held" then return end            -- holdThrow wrote its own row
   if st == "low" then
     diag("refused", string.format("low h=%s floor=%s age=%dms via=%s",
       peakTxt, tostring(S.cfg.floor), age, via))
@@ -2257,17 +2527,47 @@ local function memRow()
   end
 end
 
-local function startLoad(fresh, boot)
+-- A file that can't be read is tried again once a second for as long as it
+-- takes (S.load stays set, throws wait in S.held). One that is missing where
+-- there should be one is given MISSING_TRIES before "there is none" is believed.
+local MISSING_TRIES = 5
+
+local function resetLog()
   if S.load and S.load.close then S.load.close() end   -- a load restarted half way
-  loadConfig()
   S.launches, S.events = {}, {}
   core.touch()
-  S.load = { stage = "launches", fresh = fresh, boot = boot, gid = core.activeGid() or "",
-             launches = {}, events = {} }
 end
 
+local function startLoad(fresh, boot, tries)
+  resetLog()
+  S.load = { stage = "launches", fresh = fresh, boot = boot, gid = core.activeGid() or "",
+             launches = {}, events = {}, tries = tries or 0 }
+end
+
+-- Which glider is this, then its settings and its log. Returns what
+-- bindIdentity found; nil = gliders.csv unreadable, bootLoadStep tries again.
+local function identify(boot, tries)
+  tries = tries or 0
+  local who, why = bindIdentity(tries >= MISSING_TRIES)
+  if who then
+    loadConfig()
+    startLoad(who == "new", boot)
+    core.resolveRxSource()          -- its name comes from the settings
+    return who
+  end
+  if tries == 0 then loadConfig() end   -- no glider yet: plain defaults
+  resetLog()
+  S.load = { stage = "identity", boot = boot, tries = tries + 1, retryAt = os.time() + 1 }
+  readFailed("throws", "gliders", why)
+  return nil
+end
+
+-- One slice. False when there is nothing to do but wait for the next try.
 local function bootLoadStep()
   local ld = S.load
+  if ld.retryAt and os.time() < ld.retryAt then return false end
+  ld.retryAt = nil
+  if ld.stage == "identity" then return identify(ld.boot, ld.tries) ~= nil end
   local budget = LOAD_SLICE
   while not ld.done and budget > 0 do
     if not ld.next then ld.next, ld.close, ld.failed = openLines(ld.stage) end
@@ -2276,25 +2576,31 @@ local function bootLoadStep()
       logLine((ld.stage == "launches") and ld.launches or ld.events,
               (ld.stage == "launches") and launchFromRow or eventFromRow, ld.gid, line)
       budget = budget - 1
-    elseif ld.stage == "launches" then
-      ld.bad = ld.failed()
-      ld.stage, ld.next = "events", nil
     else
-      ld.done = true
-      -- a file that failed part way loads as nothing, as the whole-file
-      -- read did: half a log would number new throws into the wrong set
-      if ld.bad or ld.failed() then
-        ld.launches, ld.events = {}, {}
-        diag("io_error", "load " .. ld.stage)
+      -- Never a part of a log, and never none in place of one: that would
+      -- number new throws into the wrong set.
+      local why = ld.failed()
+      if why == "missing" and (ld.fresh or ld.tries >= MISSING_TRIES) then why = false end
+      if why then
+        readFailed("throws", ld.stage, why)
+        startLoad(ld.fresh, ld.boot, ld.tries + 1)
+        S.load.retryAt = os.time() + 1
+        return false
       end
-      finishLog(ld.launches, ld.events)
-      if ld.fresh then
-        S.load = nil; core.seedDemo(); S.load = ld        -- seedDemo must not wait on this load
+      if ld.stage == "launches" then
+        ld.stage, ld.next = "events", nil
+      else
+        ld.done = true
+        readWorked("throws")
+        finishLog(ld.launches, ld.events)
+        if ld.fresh then
+          S.load = nil; core.seedDemo(); S.load = ld        -- seedDemo must not wait on this load
+        end
+        return true
       end
-      return
     end
   end
-  if not ld.done then return end
+  if not ld.done then return true end
   -- Both files are in. Two more wakeups, because each step walks the whole
   -- log once (core.index, ~45 instructions a throw): the power-up event
   -- (isArmed builds the index), then the index that event changed, so no
@@ -2310,10 +2616,16 @@ local function bootLoadStep()
     core.currentGroup()
     memRow()
   end
+  return true
 end
 
 function core.loading() return S.load ~= nil end
-ensureLoaded = function() while S.load do bootLoadStep() end end
+ensureLoaded = function()
+  while S.load do
+    if not bootLoadStep() then return false end
+  end
+  return true
+end
 
 function core.init()
   if S.ready then return end
@@ -2321,12 +2633,11 @@ function core.init()
   S.dir = resolveDir()
   if not S.dir then S.ioError = NO_DIR_ERROR end
   if S.dir and S.diagCount == nil then S.diagCount = countLines("diag") end
+  recoverTmp()
   resolveSources()
-  local fresh = bindIdentity()
   -- config now, the log in wakeup slices (see "boot load"); the power-cycle
   -- event that closes the open group is added when the load finishes
-  startLoad(fresh, true)
-  core.resolveRxSource()          -- config (cfg.rxSensor) is loaded now
+  identify(true)
   -- Fresh trim/VAR baseline every boot, per the pilot's own spec -- see
   -- core.captureSetupBaseline's comment for why this does NOT also touch
   -- S.baselineGrp (the COMPARE label's mark count, which must survive a
@@ -2347,7 +2658,8 @@ end
 local function pollBootRow()
   if not S.bootRowAt or os.time() < S.bootRowAt then return end
   local ok = diag("boot", "v" .. core.VERSION .. " " .. sourcesSummary()
-    .. string.format(" stale=%s floor=%s", tostring(S.cfg.stale), tostring(S.cfg.floor)))
+    .. string.format(" stale=%s floor=%s", tostring(S.cfg.stale), tostring(S.cfg.floor))
+    .. (S.recovered and " recovered=" .. S.recovered or ""))
   S.bootRowTries = (S.bootRowTries or 0) + 1
   if ok or S.bootRowTries >= BOOT_ROW_MAX_TRIES then
     S.bootRowAt = nil
@@ -2377,9 +2689,7 @@ function core.wakeup()
     -- field session's diag.csv shows which plane the widget was on and
     -- what it resolved -- field-verified 2026-09-15 that settings and RX
     -- source do follow the switch (harness "in-place model switch").
-    local fresh = bindIdentity()
-    startLoad(fresh, false)
-    core.resolveRxSource()
+    local who = identify(false)
     core.captureSetupBaseline()
     -- The template's logic switches re-initialise on a model switch and
     -- fire the same ALT_CALL pulse they fire ~3 s after boot (seen twice
@@ -2392,7 +2702,7 @@ function core.wakeup()
     S.prevFM, S.launchSeen, S.captured, S.captureAt = nil, false, false, nil
     S.captureWaited, S.captureVia, S.lastLaunchAt = false, nil, nil
     diag("model", string.format("%s %s%s %s stale=%s floor=%s",
-      S.name or "?", S.modelId or "?", fresh and " (new)" or "",
+      S.name or "?", S.modelId or "?", who == "new" and " (new)" or (not who and " (unread)" or ""),
       sourcesSummary(), tostring(S.cfg.stale), tostring(S.cfg.floor)))
   end
 
@@ -2480,6 +2790,8 @@ function core.wakeup()
   -- flight-mode history); anything that would change the log (a capture, a
   -- setup mark, a key) finishes the load first via ensureLoaded.
   if S.load then bootLoadStep() end
+  pollConfig()
+  pollHeld()
 
   pollLaunchCycle()
   realCapture()

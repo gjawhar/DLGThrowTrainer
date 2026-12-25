@@ -220,10 +220,10 @@ function screen.new(opts)
   -- Shared by both layouts -- whatever's worth saying (an error, a stale-
   -- telemetry warning) matters the same regardless of which one is showing.
   local function drawStatus(pad, sy, w, p)
-    local status = core.status()
+    local status, fault = core.status()
     lcd.font(FONT_S)
     if status then
-      lcd.color(p.armed)
+      lcd.color(fault and p.bad or p.armed)
       draw.textAt(pad, sy, status, w - pad * 2)
     elseif core.S.ioError then
       lcd.color(p.bad)
@@ -390,7 +390,7 @@ function screen.new(opts)
       draw.textAt(pad, y, string.format("avg %s  best %s",
         draw.fmt1(st.afterAvg), draw.fmt(st.afterBest)), colW)
     else
-      draw.textAt(pad, y, "CURRENT SET . no throws yet", colW)
+      draw.textAt(pad, y, core.logUnread() and "CURRENT SET" or "CURRENT SET . no throws yet", colW)
     end
 
     -- Right column: how this set stacks up against everything else on
@@ -752,10 +752,10 @@ function screen.new(opts)
     -- confirmations land here (core.acceptBaseline sets them), and this
     -- screen never rendered core.status() before, so they'd have been
     -- invisible. Same slot Review Log's footer uses.
-    local status = core.status()
+    local status, fault = core.status()
     if status then
       lcd.font(FONT_S)
-      lcd.color(p.armed)
+      lcd.color(fault and p.bad or p.armed)
       draw.textAt(pad, h - pad - line, status, w - pad * 2)
     end
   end
@@ -1359,9 +1359,9 @@ function screen.new(opts)
       lcd.color(p.bad)
       draw.textAt(pad, footerY, "Press ENTER again to remove this entry", w - pad * 2)
     else
-      local status = core.status()
+      local status, fault = core.status()
       if status then
-        lcd.color(p.armed)
+        lcd.color(fault and p.bad or p.armed)
         draw.textAt(pad, footerY, status, w - pad * 2)
       else
         lcd.color(p.dim)

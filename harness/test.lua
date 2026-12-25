@@ -664,13 +664,14 @@ do
   -- never half a log or the cut-off line as a throw
   failPath = "launches.csv"
   core.S.ready = false; core.init()
-  while core.loading() do core.wakeup() end
+  for _ = 1, 20 do core.wakeup() end
   failPath = nil
-  check(#core.S.launches == 0 and open == 0, "a launches.csv read error part way loads no throws (" .. #core.S.launches .. ")")
-  check(diagHas("io_error", "load"), "and says so in diag.csv")
-  core.S.ready = false; core.init()
-  while core.loading() do core.wakeup() end
-  check(#core.S.launches == #want, "the next load reads it all again")
+  check(core.loading() and #core.S.launches == 0 and open == 0,
+    "a launches.csv read error part way loads no throws and keeps trying (" .. #core.S.launches .. ")")
+  check(diagHas("io_error", "read launches read failed"), "and says so in diag.csv")
+  tOff = tOff + 2
+  for _ = 1, 50 do core.wakeup() end
+  check(#core.S.launches == #want, "it loads by itself once the file reads again")
 
   -- a model switch half way through a load closes the file it was reading
   core.S.ready = false; core.init()

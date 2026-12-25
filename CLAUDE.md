@@ -413,3 +413,24 @@ Review Log rows are cached on `core.logKey()` and rebuilt in wakeup
 (`app.prepare`, called from main.lua's wakeup): Review Log paint 17.9k ->
 2.2k app instructions at 440 throws. The harness checks create, every load
 wakeup, a throw recorded mid-load and the cached Review Log paint.
+
+## A failed read is never "empty" (2.1.5, 2026-12-25)
+
+A code review forced the fault: `readRows` gave `{}` for a file that could not
+be opened, so undo wrote launches.csv back empty (every glider's throws gone)
+and power-up minted a new id over gliders.csv. Rules now:
+
+- `openLines`/`readRows` tell "missing" from "could not read" (`fileInfo` asks
+  os.stat and io.open; a short read is caught by size; a file seen this session
+  can't go "missing"). `readRows` returns nil on a failure: stop, never write back.
+- undo, MARK cancel, erase and trim use `rowsToEdit` / `saveRows`: files first,
+  memory after, `refuse()` when either fails.
+- `rewrite` goes through a `.tmp` that is checked, then swapped in;
+  `recoverTmp` finishes a swap a power-off cut short.
+- Glider list or log unreadable: `S.load` stays set and retries once a second,
+  S.gid may be nil, throws wait in `S.held`. "Missing" beside other data files
+  is believed only after MISSING_TRIES. Without os.stat an unreadable file looks
+  missing, so there the wait is bounded, but nothing is ever rewritten from it.
+- `ensureLoaded()` returns false while the log can't be read. Check it.
+- `harness/storage_test.lua` injects the faults (run by harness/run.py), with
+  and without os.stat, plus 60 random runs with 30% of file calls failing.
