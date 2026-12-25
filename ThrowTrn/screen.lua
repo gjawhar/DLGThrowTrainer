@@ -84,6 +84,7 @@ screen.confirmErase = confirmErase
 function screen.new(opts)
   local V = {
     screen  = MAIN,
+    todo    = {},           -- what the keys asked for, done by the next wakeup
     focus   = 1,
     logTop  = 1,
     logSel  = 1,
@@ -1159,8 +1160,30 @@ function screen.new(opts)
   -- after the log changed. The paint only ever reads the cache; one that comes
   -- before this shows the rows as they were (Ethos 26.2.1 cut that paint off
   -- at 440 throws when it built them itself).
+  -- It also does what the keys asked for (see `later`) and finishes a revert:
+  -- both count the log, which Ethos allows in a wakeup only.
   function self.prepare()
+    core.S.painting = false
+    local todo = V.todo
+    V.todo = {}
+    for i = 1, #todo do
+      local ok, err = pcall(todo[i])
+      if not ok then core.setStatus("event error: " .. tostring(err)) end
+    end
+    -- Once every trim matches its target the revert is done. It is logged the
+    -- moment that's true, but the screen STAYS in the green "done" state --
+    -- RTN or the next throw returns to Main (pilot's call 2026-10: the old
+    -- instant jump to Main was startling, and gave no confirmation).
+    if V.screen == REVERTING and not V.revertDone and self.visible() and core.revertAllMatched() then
+      local snap = core.revertProgress()
+      snap.ts = core.S.revertTarget and core.S.revertTarget.ts
+      snap.toBaseline = core.S.revertTarget and core.S.revertTarget.toBaseline
+      core.finishRevert()
+      V.revertDoneSnap = snap
+      V.revertDone = true
+    end
     if V.screen == LOG then buildLogRows() end
+    core.prepare()
   end
 
   -- Full words, not the packed abbreviations an earlier version used --
@@ -1244,14 +1267,12 @@ function screen.new(opts)
     -- logTop forward (dropping older rows off the top) while the selected
     -- row still doesn't fit in the space below the header.
     local avail = h - (pad + headerH) - m.pad - footerH
-    local function spanHeight(from, to)
-      local s = 0
-      for i = from, to do s = s + logRowHeight(entries[i], line) end
-      return s
+    local top, used = V.logSel, logRowHeight(entries[V.logSel], line)
+    while top > V.logTop and used + logRowHeight(entries[top - 1], line) <= avail do
+      top = top - 1
+      used = used + logRowHeight(entries[top], line)
     end
-    while V.logTop < V.logSel and spanHeight(V.logTop, V.logSel) > avail do
-      V.logTop = V.logTop + 1
-    end
+    V.logTop = top
 
     -- Shared column grid for throw rows: ordinal, height, status, time, set.
     local colN, colA, colB, colC, colD = 0.00, 0.07, 0.20, 0.50, 0.74
@@ -1454,6 +1475,7 @@ function screen.new(opts)
     V.logRemoveArmed = false
     if row.kind == "mark" and row.e.type == "setup" then
       V.revertMark = row.e
+      core.revertTargetsFor(row.e)          -- adds the marks up here, not in a paint
       V.revertConfirmFocus = 1
       V.screen = REVERT_CONFIRM
       lcd.invalidate()
@@ -1490,7 +1512,19 @@ function screen.new(opts)
 
   -- ------------------------------------------------------------ events
 
+  -- What a key does is done by the next wakeup (self.prepare), not here: Ethos
+  -- cut the event off that undid a mark over 440 throws (simulator 26.2.1).
+  -- An input that comes before that wakeup waits its turn, so that the wheel
+  -- can't move the row an ENTER was meant for. Settings open at once.
+  local function later(f, ...)
+    local a, b, c, d = ...
+    V.todo[#V.todo + 1] = function() f(a, b, c, d) end
+    lcd.invalidate()
+    return true
+  end
+
   function self.event(value, x, y, category)
+    if #V.todo > 0 then return later(self.event, value, x, y, category) end
     -- Act on a tap's release only. Every other touch phase (start, move,
     -- long-hold) is consumed here, ahead of the V.inForm/V.screen gates, so
     -- a key whose action changes screens never sees the same tap's other
@@ -1523,8 +1557,8 @@ function screen.new(opts)
       for i, r in pairs(V.keyRects) do
         if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
           V.focus = i
-          activate(i)
-          return true
+          if V.keys[i] == "CONFIG" then activate(i) return true end
+          return later(activate, i)
         end
       end
     end
@@ -1532,16 +1566,14 @@ function screen.new(opts)
       for i, r in pairs(V.revertRects) do
         if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
           V.revertConfirmFocus = i
-          activateRevertConfirm()
-          return true
+          return later(activateRevertConfirm)
         end
       end
     end
     if V.screen == SETUP and touch then
       for i, r in pairs(V.setupRects) do
         if x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h then
-          activateSetupKey(i)
-          return true
+          return later(activateSetupKey, i)
         end
       end
       local r = V.setupRudRect
@@ -1593,17 +1625,17 @@ function screen.new(opts)
     -- is no separate long-press constant to distinguish them on FIRST.
     if value == KEY_ENTER_BREAK then
       if V.screen == MAIN then
-        activate(V.focus)
+        if V.keys[V.focus] == "CONFIG" then activate(V.focus) else later(activate, V.focus) end
       elseif V.screen == LOG then
-        activateLogRow()
+        later(activateLogRow)
       elseif V.screen == REVERT_CONFIRM then
-        activateRevertConfirm()
+        later(activateRevertConfirm)
       elseif V.screen == SETUP then
         if V.rudEdit then
           V.rudEdit = false                 -- done editing
           lcd.invalidate()
         else
-          activateSetupKey(V.setupFocus)
+          later(activateSetupKey, V.setupFocus)
         end
       end
       return true
@@ -1629,8 +1661,16 @@ function screen.new(opts)
     return false
   end
 
+  local paintAll
   function self.paint(w, h)
     if V.inForm then return end
+    core.S.painting = true
+    local ok, err = pcall(paintAll, w, h)
+    core.S.painting = false
+    if not ok then error(err, 0) end
+  end
+
+  paintAll = function(w, h)
     V.lastPaint = os.time()
     -- Drain the edge flag EVERY frame, regardless of which screen is
     -- showing -- not just while V.screen == MAIN. Confirmed real bug
@@ -1705,23 +1745,6 @@ function screen.new(opts)
         V.setupSeenPending = false
       end
     end
-    -- Checked BEFORE dispatching to paintReverting, not inside it: once
-    -- every trim axis matches its fixed target, the revert is done and the
-    -- screen closes itself back to Main, per the approved mockup ("Once
-    -- everything reads green the screen closes itself back to Main").
-    if V.screen == REVERTING and not V.revertDone and core.revertAllMatched() then
-      -- Log it the moment it's true, but STAY here in the green "done"
-      -- state -- RTN or the next throw returns to Main (pilot's call
-      -- 2026-10: the old instant jump to Main was startling, and gave no
-      -- confirmation the revert had actually landed).
-      local snap = core.revertProgress()
-      snap.ts = core.S.revertTarget and core.S.revertTarget.ts
-      snap.toBaseline = core.S.revertTarget and core.S.revertTarget.toBaseline
-      core.finishRevert()
-      V.revertDoneSnap = snap
-      V.revertDone = true
-    end
-
     if V.screen == LOG and fits(w, h) then
       paintLog(w, h)
     elseif V.screen == SETUP and fits(w, h) then

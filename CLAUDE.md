@@ -447,11 +447,14 @@ file is rewritten any more (diag.csv excepted). Rules:
   the file calls return on real firmware (26.2.1: stat has size, write returns
   the file, failures return nil, text, code; io functions can be replaced).
 
-**No paint counts the log (2.1.5).** On the 26.2.1 simulator a paint that built
-the index (440 throws) or the Review Log rows was cut off, after a load and, in
-2.1.4, on every frame after MARK. The index is built when the load ends and
-after undo, cancel, accept and erase; a throw or mark is added to it (`addTo`).
-Paint only reads `logRowsCache`. The harness paints right after each of these.
+**Only a wakeup counts the log (2.1.5).** On the 26.2.1 simulator Ethos cut off
+paints AND events that did, at 440 throws (2.1.4 too: every frame after MARK).
+So a key's work is queued (`later` in screen.lua) and done by the next wakeup
+(`self.prepare`), which also finishes a revert, builds the Review Log rows and
+ends with `core.prepare()`. While `S.painting` is set everything answers from
+that, at worst a frame old. A throw or mark is added to the index (`addTo`);
+new per-log figures belong in `index()`/`core.prepare`. The harness paints and
+counts right after each action; every paint is flat at 6-8k up to 5,000 throws.
 `.github/workflows/qa.yml` runs the harness, the file calls, the whole app on
 the X20RS and X14 simulators and the cut-off check on every push (`qa/sim/`);
 Ethos gives a widget taps only after a first tap has given it focus.

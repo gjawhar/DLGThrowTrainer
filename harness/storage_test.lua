@@ -280,6 +280,26 @@ for _, withStat in ipairs({ true, false }) do
     if shown ~= 151 or n() ~= 151 or last() ~= 445 then twice[#twice + 1] = cut .. "/" .. shown .. "/" .. n() end
   end
   check(#twice == 0, "a cut-off throw, away to another plane and back: there once " .. table.concat(twice, " "))
+
+  -- a revert's line ends in a set number: cut before it, it still has every comma
+  local rev = {}
+  for cut = -5, -1 do
+    card(); bootOk(); CUTAT = cut
+    core.beginRevert({ grp = core.sessionBaselineGrp(), ts = 1, toBaseline = true })
+    local once = true
+    FAULT = function(o, p) if not p:find("events", 1, true) then return false end
+      if o == "write" and once then once = false; return true end
+      return not once and (o == "a" or o == "write") end
+    core.finishRevert(); run(3)
+    plane(2); run(5); plane(1); run(); FAULT = NONE; run(3)
+    local seen = 0
+    for _, e in ipairs(core.S.events) do if e.type == "revert" then seen = seen + 1 end end
+    bootOk()
+    local again = 0
+    for _, e in ipairs(core.S.events) do if e.type == "revert" then again = again + 1 end end
+    if seen ~= 1 or again ~= 1 then rev[#rev + 1] = cut .. "/" .. seen .. "/" .. again end
+  end
+  check(#rev == 0, "a cut-off revert, away and back: there once " .. table.concat(rev, " "))
   -- the glider list read short without a word, and not to be written: no new glider
   if not withStat then
     card(); plane(2)

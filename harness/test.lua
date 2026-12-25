@@ -107,6 +107,9 @@ local screen = assert(loadfile("screen.lua"))(core, draw, config)
 print("require chain loaded")
 
 local app = screen.new({ keys = { "CHANGE", "LOG", "CONFIG", "SETUP" }, dialogs = false, needsFocus = true })
+-- a key's work is done by the next wakeup; tests that don't look at that see it done
+local rawEvent = app.event
+app.event = function(...) local r = rawEvent(...); app.prepare(); return r end
 
 -- Entering Launch mimics the template's SF11 (MOM_LAUNCH -> Reset
 -- Telemetry: Altitude): the sensor's running max drops to 0, so a Launch
@@ -593,6 +596,43 @@ do
   core.recordLaunch(126, "ft"); painted("throw"); core.undo(); painted("undo")
   core.change(); painted("mark"); core.change(); painted("cancel")
   core.change(); core.undo(); painted("undo mark"); core.acceptBaseline(); painted("accept"); core.undo(); painted("undo accept")
+  -- the same through the keys: neither the event nor the paint may count the log
+  local function key(where, value, x)
+    local e = count(function() rawEvent(value, x or 0, 0, 0) end)
+    if e > 3000 then pmax, pwhere = 99999, "event " .. where end
+    painted(where .. " key"); core.wakeup(); app.prepare(); painted(where .. " done")
+  end
+  local nE = #core.S.events
+  app.V.screen, app.V.focus = 1, 1
+  key("MARK", KEY_ENTER_BREAK); check(#core.S.events == nE + 1, "MARK by key")
+  key("cancel", KEY_ENTER_BREAK); check(#core.S.events == nE, "cancelled by key")
+  key("MARK", KEY_ENTER_BREAK)
+  app.V.focus = 2; key("LOG", KEY_ENTER_BREAK); check(app.V.screen == 4, "Review Log by key")
+  app.V.logSel, app.V.logTop = 1, 1
+  key("arm", KEY_ENTER_BREAK)
+  -- the wheel right after ENTER must not move the row that ENTER was for
+  rawEvent(KEY_ENTER_BREAK, 0, 0, 0); rawEvent(KEY_ROTARY_RIGHT, 1, 0, 0)
+  app.prepare(); painted("remove")
+  check(#core.S.events == nE and app.V.logSel == 2, "removed by key, then the wheel moved")
+  key("wheel", KEY_ROTARY_RIGHT, 300); key("RTN", KEY_RTN_FIRST)
+  -- a revert, start to end
+  SIM.fm = 2; tick(); tick(); SIM.camber[2] = (SIM.camber[2] or 0) + 5; tick(); tick()
+  core.recordLaunch(101, "ft"); SIM.fm = 0; tick(); painted("setup throw")
+  local mark = core.S.events[#core.S.events]
+  check(mark.type == "setup", "a trim change marked itself")
+  app.V.screen = 1; app.V.focus = 4; key("CHANGES", KEY_ENTER_BREAK); app.V.setupFocus = 3
+  key("REVERT", KEY_ENTER_BREAK); check(app.V.screen == 3, "revert asked (" .. app.V.screen .. ")")
+  app.V.revertConfirmFocus = 2; key("confirm", KEY_ENTER_BREAK); check(app.V.screen == 6, "reverting (" .. app.V.screen .. ")")
+  SIM.fm = 2; core.wakeup(); app.prepare(); painted("reverting")
+  SIM.camber[2] = SIM.camber[2] - 5
+  core.wakeup(); app.prepare(); painted("reverted"); painted("reverted, next")
+  check(core.S.events[#core.S.events].type == "revert" and app.V.revertDone and not core.S.revertTarget, "revert done and logged once")
+  local after = #core.S.events
+  core.recordLaunch(102, "ft"); SIM.fm = 0; tick(); painted("throw after revert")
+  check(#core.S.events == after, "and the next throw makes no mark of it")
+  core.undo(); core.undo(); core.undo(); core.undo(); app.prepare()
+check(#core.S.launches == nThrows, "the throws undone again")
+  app.V.screen = 1
   check(pmax < 12000 and #core.S.launches == nThrows, "no paint after a load, a throw, an undo or a mark over 12k (" .. pmax .. ", " .. pwhere .. ")")
   -- a change made before the load is done finishes the load first, so it is never lost
   core.S.ready = false; core.init()

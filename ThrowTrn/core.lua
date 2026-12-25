@@ -60,6 +60,7 @@ local S = {
   name       = "",
   unit       = "",              -- whatever the sensor reports; never converted
   launches   = {},              -- active glider only, oldest first
+  bars       = {},              -- bar counts the screens on show ask core.stats for
   events     = {},              -- active glider only, oldest first
   sessionLaunches = 0,          -- appended during this power-on
   sessionEvents   = 0,
@@ -338,7 +339,9 @@ local TORN = "#torn"
 local function logCut(commas)
   return function(line)
     local _, n = string.gsub(line, ",", "")
-    return n >= commas and string.sub(line, -1) == "," and "\n" or TORN .. "\n"
+    local whole = n >= commas and string.sub(line, -1) == ","
+      and not string.find(line, ",revert,", 1, true)      -- that one ends in a set number
+    return whole and "\n" or TORN .. "\n"
   end
 end
 local CUT = {
@@ -1166,14 +1169,20 @@ local function indexLaunch(I, r)
 end
 local function indexEvent(I, e)
   if e.grp > I.cur then I.cur = e.grp end
+  local t = e.type
+  I.kinds[e.grp] = t
+  if (t == "power" or t == "accept" or t == "revert") and e.grp > I.session then I.session = e.grp end
   if isMark(e) then I.hasChange = true end
 end
 
+-- While S.painting is set (screen.lua's paint) this and everything built on it
+-- answer from what the last wakeup prepared (core.prepare), at worst one frame
+-- old: Ethos cuts off a paint, and an event, that counts a season of throws.
 local function index()
   local key = revKey()
   local I = S.index
-  if I and I.key == key then return I end
-  I = { key = key, cur = 1, nAll = {}, counts = {}, heights = {}, all = {}, best = nil, hasChange = false }
+  if I and (I.key == key or S.painting) then return I end
+  I = { kinds = {}, session = 0, drift = {}, key = key, cur = 1, nAll = {}, counts = {}, heights = {}, all = {}, best = nil, hasChange = false }
   for i = 1, #S.launches do indexLaunch(I, S.launches[i]) end
   for i = 1, #S.events do indexEvent(I, S.events[i]) end
   S.index, S.statsCache = I, nil
@@ -1187,10 +1196,31 @@ local function addTo(list, add, r)
   local I = index()
   list[#list + 1] = r
   add(I, r)
-  I.key, S.statsCache = revKey(), nil
+  I.key, S.statsCache, I.before, I.drift = revKey(), nil, nil, {}
 end
 
 function core.currentGroup() return index().cur end
+
+-- What the marks after set `since` add up to, per setting; n = how many.
+local FIELDS = { "launchCamber", "launchElev", "rud", "zoomCamber", "zoomElev" }
+local function driftSince(since)
+  local cache = index().drift
+  local d = cache[since]
+  if d then return d end
+  d = { launchCamber = 0, launchElev = 0, rud = 0, zoomCamber = 0, zoomElev = 0, n = 0 }
+  for i = #S.events, 1, -1 do
+    local e = S.events[i]
+    if e.type == "setup" and e.grp > since then
+      d.n = d.n + 1
+      for k = 1, #FIELDS do
+        local f = FIELDS[k]
+        if e[f] then d[f] = d[f] + e[f] end
+      end
+    end
+  end
+  cache[since] = d
+  return d
+end
 
 local function countIn(grp) return index().nAll[grp] or 0 end
 
@@ -1235,10 +1265,13 @@ end
 -- undo is skipped rather than reported as an empty Before.
 function core.beforeGroup()
   local I = index()
-  for g = I.cur - 1, 1, -1 do
-    if (I.counts[g] or 0) > 0 then return g end
+  if I.before == nil then
+    I.before = false
+    for g = I.cur - 1, 1, -1 do
+      if (I.counts[g] or 0) > 0 then I.before = g break end
+    end
   end
-  return nil
+  return I.before or nil
 end
 
 -- The set COMPARE's top row averages: the last set with throws BEFORE the
@@ -1283,13 +1316,28 @@ local function validHeights() return index().all end
 -- for this several times and the answer only changes when the log does.
 local statsUncached
 function core.stats(barCount)
+  local n = barCount or 12
+  if S.painting then S.bars[n] = true end       -- for the next core.prepare
   local I = index()
-  local key = tostring(barCount or 12) .. "/" .. tostring(S.cfg.window or 20) .. "/" .. tostring(S.unit)
-  local c = S.statsCache
-  if c and c.key == key and c.index == I then return c.st end
-  local st = statsUncached(barCount)
-  S.statsCache = { key = key, index = I, st = st }
-  return st
+  local C = S.statsCache
+  if S.painting and C then return C[n] or C.last end
+  if not C or C.index ~= I or C.window ~= S.cfg.window or C.unit ~= S.unit then
+    C = { index = I, window = S.cfg.window, unit = S.unit }
+    S.statsCache = C
+  end
+  if not C[n] then C[n] = statsUncached(n) end
+  C.last = C[n]
+  return C[n]
+end
+
+-- The last thing every wakeup does: counts whatever changed, for the paints
+-- that follow.
+function core.prepare()
+  S.painting = false
+  if not S.ready then return end
+  if not next(S.bars) then S.bars[12] = true end
+  for n in pairs(S.bars) do core.stats(n) end
+  core.driftThisSession()
 end
 
 statsUncached = function(barCount)
@@ -1423,11 +1471,7 @@ function core.stripBoundaries(bars)
   local marks = {}
   for i = 2, #bars do
     if bars[i].grp ~= bars[i - 1].grp then
-      local kind = "change"
-      for j = 1, #S.events do
-        if S.events[j].grp == bars[i].grp then kind = S.events[j].type end
-      end
-      marks[#marks + 1] = { at = i, kind = kind }
+      marks[#marks + 1] = { at = i, kind = index().kinds[bars[i].grp] or "change" }
     end
   end
   return marks
@@ -1681,7 +1725,6 @@ function core.change()
     if S.sessionEvents > 0 then S.sessionEvents = S.sessionEvents - 1 end
     haptic(". .")
     core.setStatus("change cancelled")
-    core.currentGroup()               -- index it now, not in a paint
     return "cancelled"
   end
 
@@ -1740,7 +1783,6 @@ function core.undo()
     deriveBaselineGrp()
     core.setStatus("change removed")
   end
-  core.currentGroup()                 -- index it now, not in a paint
   return true
 end
 
@@ -1764,7 +1806,6 @@ function core.erase()
   deriveBaselineGrp()
   if system.playHaptic then pcall(system.playHaptic, 200) end
   core.setStatus("data erased")
-  core.currentGroup()               -- index it now, not in a paint
 end
 
 -- ---------------------------------------------------------------- capture
@@ -1924,19 +1965,8 @@ end
 function core.driftThisSession()
   -- Since the latest power-on, accept OR revert -- after either of the
   -- last two the setup is the baseline again (see core.sessionBaselineGrp).
-  local since = core.sessionBaselineGrp()
-  local d = { launchCamber = 0, launchElev = 0, rud = 0, zoomCamber = 0, zoomElev = 0 }
-  local n = 0
-  for i = 1, #S.events do
-    local e = S.events[i]
-    if e.type == "setup" and e.grp > since then
-      n = n + 1
-      for k in pairs(d) do
-        if e[k] then d[k] = d[k] + e[k] end
-      end
-    end
-  end
-  return d, n
+  local d = driftSince(core.sessionBaselineGrp())
+  return d, d.n
 end
 
 -- Reads and clears the "a change just became pending" edge in one step, so
@@ -2077,7 +2107,6 @@ function core.acceptBaseline()
   end
   local e = addEvent("accept")
   S.baselineGrp = e.grp
-  core.currentGroup()                 -- index it now, not in a paint
   haptic(60)
   core.setStatus("current setup accepted as baseline")
   return true
@@ -2139,17 +2168,12 @@ local function revertTargetsSince(sinceGrp, includePending)
     { field = "zoomCamber",   fm = FM_ZOOM,   axis = "camber", label = "Camber" },
     { field = "zoomElev",     fm = FM_ZOOM,   axis = "elev",   label = "Elevator" },
   }
+  local drift = driftSince(sinceGrp)
   local function differs(a, b) return math.floor(a + 0.5) ~= math.floor(b + 0.5) end
   local out = {}
   for i = 1, #specs do
     local s = specs[i]
-    local sumAfter = 0
-    for j = 1, #S.events do
-      local e = S.events[j]
-      if e.type == "setup" and e.grp > sinceGrp and e[s.field] then
-        sumAfter = sumAfter + e[s.field]
-      end
-    end
+    local sumAfter = drift[s.field]
     local current = core.currentAxisValue(s.fm, s.axis)
     if current ~= nil then
       local pend = S.pendingByFM[s.fm]
@@ -2164,13 +2188,7 @@ local function revertTargetsSince(sinceGrp, includePending)
 
   -- Rudder offset has no per-FM split (a Variable, readable any time) and
   -- is writable, so its target isn't gated on a flight mode being visited.
-  local rudSumAfter = 0
-  for j = 1, #S.events do
-    local e = S.events[j]
-    if e.type == "setup" and e.grp > sinceGrp and e.rud then
-      rudSumAfter = rudSumAfter + e.rud
-    end
-  end
+  local rudSumAfter = drift.rud
   local current = srcValue(S.rudSrc)
   if current ~= nil then
     local pd = (includePending and S.pendingRud) or 0
@@ -2196,15 +2214,7 @@ end
 -- either the setup IS the baseline again, whatever happened earlier in
 -- the session. Both core.driftThisSession and revertTargetsToBaseline
 -- key off this so the pills and REVERT can never disagree.
-function core.sessionBaselineGrp()
-  local g = 0
-  for i = 1, #S.events do
-    local e = S.events[i]
-    local t = e.type
-    if (t == "power" or t == "accept" or t == "revert") and e.grp > g then g = e.grp end
-  end
-  return g
-end
+function core.sessionBaselineGrp() return index().session end
 
 -- Revert to baseline (the CHANGES screen's REVERT key, pilot's request
 -- 2026-09-10): undo everything since sessionBaselineGrp -- confirmed marks
@@ -2307,7 +2317,6 @@ function core.finishRevert()
 
   local e = addEvent("revert", { revertToGrp = S.revertTarget.grp })
   S.baselineGrp = e.grp
-  core.currentGroup()                 -- index it now, not in a paint
 
   for i = 1, #finals do
     local f = finals[i]
@@ -2768,6 +2777,7 @@ local function pollBootRow()
 end
 
 function core.wakeup()
+  S.painting = false
   if not S.ready then
     -- init() failed at create() time (or hasn't been attempted yet).
     -- Retrying here rather than staying permanently bailed-out means a
