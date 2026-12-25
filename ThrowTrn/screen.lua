@@ -1161,11 +1161,14 @@ function screen.new(opts)
   -- of it, or removing the newest throw would remove the one just flown.
   function self.act()
     core.S.painting = false
-    local todo = V.todo
-    V.todo = {}
-    for i = 1, #todo do
-      local ok, err = pcall(todo[i])
-      if not ok then core.setStatus("event error: " .. tostring(err)) end
+    for _ = 1, 50 do             -- an input that waited may ask for a key's work itself
+      local todo = V.todo
+      if #todo == 0 then return end
+      V.todo = {}
+      for i = 1, #todo do
+        local ok, err = pcall(todo[i])
+        if not ok then core.setStatus("event error: " .. tostring(err)) end
+      end
     end
   end
 

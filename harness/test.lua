@@ -825,6 +825,11 @@ do
   ne = #S.events
   flown(204); V.screen = 1; press(KEY_ENTER_BREAK); wake(); landed()
   check(#S.events == ne - 1, "cancelling a mark just before a throw cancels it")
+  V.screen, V.focus = 1, 2                       -- Review Log, RTN, wheel back, MARK, all at once
+  ne = #S.events
+  press(KEY_ENTER_BREAK); press(KEY_RTN_FIRST); press(KEY_ROTARY_LEFT, 1); press(KEY_ENTER_BREAK)
+  wake(); check(V.screen == 1 and #S.events == ne + 1, "several keys between two wakeups are all done by the next one, in order")
+  press(KEY_ENTER_BREAK); wake()
   check(not reg.event(w1, EVT_KEY or 0, KEY_RTN_FIRST, 0, 0), "RTN on the main screen still leaves the widget")
   os.time = rt
 
