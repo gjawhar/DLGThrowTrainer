@@ -1151,31 +1151,43 @@ function core.touch() S.rev = (S.rev or 0) + 1 end
 -- The log's revision key, for screen-side caches (Review Log rows).
 function core.logKey() return revKey() end
 
+-- One throw, one mark.
+local function indexLaunch(I, r)
+  if r.grp > I.cur then I.cur = r.grp end
+  I.nAll[r.grp] = (I.nAll[r.grp] or 0) + 1
+  if valid(r) then
+    I.counts[r.grp] = (I.counts[r.grp] or 0) + 1
+    local h = I.heights[r.grp]
+    if not h then h = {}; I.heights[r.grp] = h end
+    h[#h + 1] = r.h
+    I.all[#I.all + 1] = r.h
+    if not I.best or r.h > I.best then I.best = r.h end
+  end
+end
+local function indexEvent(I, e)
+  if e.grp > I.cur then I.cur = e.grp end
+  if isMark(e) then I.hasChange = true end
+end
+
 local function index()
   local key = revKey()
   local I = S.index
   if I and I.key == key then return I end
   I = { key = key, cur = 1, nAll = {}, counts = {}, heights = {}, all = {}, best = nil, hasChange = false }
-  for i = 1, #S.launches do
-    local r = S.launches[i]
-    if r.grp > I.cur then I.cur = r.grp end
-    I.nAll[r.grp] = (I.nAll[r.grp] or 0) + 1
-    if valid(r) then
-      I.counts[r.grp] = (I.counts[r.grp] or 0) + 1
-      local h = I.heights[r.grp]
-      if not h then h = {}; I.heights[r.grp] = h end
-      h[#h + 1] = r.h
-      I.all[#I.all + 1] = r.h
-      if not I.best or r.h > I.best then I.best = r.h end
-    end
-  end
-  for i = 1, #S.events do
-    local e = S.events[i]
-    if e.grp > I.cur then I.cur = e.grp end
-    if isMark(e) then I.hasChange = true end
-  end
+  for i = 1, #S.launches do indexLaunch(I, S.launches[i]) end
+  for i = 1, #S.events do indexEvent(I, S.events[i]) end
   S.index, S.statsCache = I, nil
   return I
+end
+
+-- Adds one record to a log and to the index, so that it isn't counted afresh:
+-- the next caller would be a paint, and with a season of throws Ethos cut that
+-- off (simulator 26.2.1, 2026-12-25; 2.1.4 as well).
+local function addTo(list, add, r)
+  local I = index()
+  list[#list + 1] = r
+  add(I, r)
+  I.key, S.statsCache = revKey(), nil
 end
 
 function core.currentGroup() return index().cur end
@@ -1563,7 +1575,7 @@ function core.recordLaunch(height, unit, ts)
   S.seq = S.seq + 1
   local rec = { ts = ts, h = height, u = unit, grp = grp, st = st, seq = S.seq,
                 seed = false }
-  S.launches[#S.launches + 1] = rec
+  addTo(S.launches, indexLaunch, rec)
   S.sessionLaunches = S.sessionLaunches + 1
   S.launchJustRecorded = true
 
@@ -1644,7 +1656,7 @@ local function addEvent(kind, extra)
     e.zoomElev     = extra.zoomElev
     e.revertToGrp  = extra.revertToGrp
   end
-  S.events[#S.events + 1] = e
+  addTo(S.events, indexEvent, e)
   S.sessionEvents = S.sessionEvents + 1
   appendRow("events", { tostring(ts), core.activeGid(), kind, tostring(grp),
     (extra and extra.launchCamber) and tostring(extra.launchCamber) or "",
@@ -1669,6 +1681,7 @@ function core.change()
     if S.sessionEvents > 0 then S.sessionEvents = S.sessionEvents - 1 end
     haptic(". .")
     core.setStatus("change cancelled")
+    core.currentGroup()               -- index it now, not in a paint
     return "cancelled"
   end
 
@@ -1727,6 +1740,7 @@ function core.undo()
     deriveBaselineGrp()
     core.setStatus("change removed")
   end
+  core.currentGroup()                 -- index it now, not in a paint
   return true
 end
 
@@ -1750,6 +1764,7 @@ function core.erase()
   deriveBaselineGrp()
   if system.playHaptic then pcall(system.playHaptic, 200) end
   core.setStatus("data erased")
+  core.currentGroup()               -- index it now, not in a paint
 end
 
 -- ---------------------------------------------------------------- capture
@@ -2062,6 +2077,7 @@ function core.acceptBaseline()
   end
   local e = addEvent("accept")
   S.baselineGrp = e.grp
+  core.currentGroup()                 -- index it now, not in a paint
   haptic(60)
   core.setStatus("current setup accepted as baseline")
   return true
@@ -2291,6 +2307,7 @@ function core.finishRevert()
 
   local e = addEvent("revert", { revertToGrp = S.revertTarget.grp })
   S.baselineGrp = e.grp
+  core.currentGroup()                 -- index it now, not in a paint
 
   for i = 1, #finals do
     local f = finals[i]
@@ -2603,6 +2620,18 @@ local function bootLoadStep()
   ld.retryAt = nil
   if ld.stage == "identity" then return identify(ld.boot, ld.tries) ~= nil end
   if not ld.next then flush(ld.stage) end
+  if ld.read and not ld.done then           -- a wakeup of its own: the index walks the whole log
+    ld.done = true
+    finishLog(ld.launches, ld.events)
+    core.currentGroup()                     -- builds it, so that no paint has to
+    readWorked("throws")
+    if ld.fresh then
+      S.load, S.inHeld = nil, true          -- seedDemo must not wait on this load
+      core.seedDemo()
+      S.load, S.inHeld = ld, false
+    end
+    return true
+  end
   local budget = LOAD_SLICE
   while not ld.done and budget > 0 do
     if not ld.next then ld.next, ld.close, ld.failed = openLines(ld.stage) end
@@ -2637,23 +2666,14 @@ local function bootLoadStep()
       if ld.stage == "launches" then
         ld.stage, ld.next, ld.last, ld.again, ld.queue = "events", nil, nil, nil, nil
       else
-        ld.done = true
-        finishLog(ld.launches, ld.events)
-        readWorked("throws")
-        if ld.fresh then
-          S.load, S.inHeld = nil, true                      -- seedDemo must not wait on this load
-          core.seedDemo()
-          S.load, S.inHeld = ld, false
-        end
+        ld.read = true
         return true
       end
     end
   end
   if not ld.done then return true end
-  -- Both files are in. Two more wakeups, because each step walks the whole
-  -- log once (core.index, ~45 instructions a throw): the power-up event
-  -- (isArmed builds the index), then the index that event changed, so no
-  -- paint has to build it.
+  -- Both files are in and indexed (~45 instructions a throw). One more wakeup
+  -- for the power-up event, one to finish.
   if not ld.powered then
     ld.powered = true
     -- A power cycle closes the open group without arming CHANGE.

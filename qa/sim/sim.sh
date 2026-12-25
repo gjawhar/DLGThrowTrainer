@@ -20,7 +20,7 @@ start_sim() {
   [ $up = 1 ] || { note "did not start: $(tail -c 500 "$OUT/sim.log" | tr '\n' ' ')"; echo "::error title=simulator::did not start"; exit 1; }
   sleep 4
   # the language question on an empty card (OK is at 70 %, 58 % of the screen)
-  quiet touch 560 282; sleep 1; quiet touch 454 210; sleep 1; quiet press ENTER; sleep 1
+  quiet touch 560 282; sleep 1; quiet touch 454 210; sleep 1
   quiet press RTN
   quiet reload all
   quiet press ENTER; sleep 1; quiet press RTN; sleep 1
@@ -63,3 +63,9 @@ for i in range(0, min(len(t), 27000), 3000):
 PY
   if [ -n "$FAILS" ]; then echo "::error title=$1::failed:$FAILS"; exit 1; fi
 }
+# tap X Y, in percent of the screen
+tap() {
+  read -r W H < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["displays"]["main"]; print(d["width"], d["height"])' "$OUT/info.json")
+  quiet touch $((W * $1 / 100)) $((H * $2 / 100)) 80; quiet wait 1500
+}
+MARK="13 23"; REVIEW="42 23"; CHANGES="87 23"       # the key row, full screen

@@ -581,7 +581,19 @@ do
     "loaded in " .. steps .. " wakeups: every throw and event, the power-up event among them ("
     .. #core.S.events .. "/" .. nEvents .. ")")
   check(core.S.events[#core.S.events].type == "power", "the load ends with the power-up event")
-  check(worst < 30000, "no load wakeup over 30k (" .. worst .. "; the last two each walk the log once)")
+  check(worst < 30000, "no load wakeup over 30k (" .. worst .. "; one of them walks the whole log)")
+  -- no paint may have to index the season: Ethos cuts a paint off at 20-40k
+  local pmax, pwhere = 0, ""
+  local function painted(where)
+    local w = count(function() drawn = {}; app.paint(800, 480) end)
+    if w > pmax then pmax, pwhere = w, where end
+  end
+  core.S.ready = false; core.init(); painted("start")
+  for i = 1, 40 do core.wakeup(); painted("load " .. i) end
+  core.recordLaunch(126, "ft"); painted("throw"); core.undo(); painted("undo")
+  core.change(); painted("mark"); core.change(); painted("cancel")
+  core.change(); core.undo(); painted("undo mark"); core.acceptBaseline(); painted("accept"); core.undo(); painted("undo accept")
+  check(pmax < 12000 and #core.S.launches == nThrows, "no paint after a load, a throw, an undo or a mark over 12k (" .. pmax .. ", " .. pwhere .. ")")
   -- a change made before the load is done finishes the load first, so it is never lost
   core.S.ready = false; core.init()
   check(core.loading(), "loading again after a second init")
