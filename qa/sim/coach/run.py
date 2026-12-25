@@ -169,6 +169,7 @@ try:
                 old, new = read(f"/scripts/{app}/Files/{n}.csv"), read(F + f"{mode}_{n}.csv") or ""
                 check(new.startswith(old), f"{app} {n}.csv was copied whole ({len(old)} bytes, now {len(new)})")
         nf0, tt0 = len(rows(read(F + "nf_flights.csv"))), len(rows(read(F + "tt_launches.csv")))
+        ev = len(rows(read(F + "tt_events.csv")))
         macro("pick flight")
         nf1, tt1 = len(rows(read(F + "nf_flights.csv"))), len(rows(read(F + "tt_launches.csv")))
         note("last flight: " + str((rows(read(F + "nf_flights.csv")) or [""])[-1]) + "   last throw: " + str((rows(read(F + "tt_launches.csv")) or [""])[-1]))
@@ -176,9 +177,8 @@ try:
         check(saved_mode() == "nf", "the question's answer is saved")
         macro("switch")
         check(saved_mode() == "tt", "settings switch to Throw Trainer")
-        ev = len(rows(read(F + "tt_events.csv")))
         macro("inair")
-        check(len(rows(read(F + "tt_events.csv"))) == ev and not re.search(r",change,", "\n".join(rows(read(F + "tt_events.csv"))[-3:])), "no setup change marked by an ENTER too many")
+        check(len(rows(read(F + "tt_events.csv"))) == ev, "no setup change marked by an ENTER too many")
         check(saved_mode() == "nf", "a switch asked for in the air happens after landing")
         nf2, tt2 = len(rows(read(F + "nf_flights.csv"))), len(rows(read(F + "tt_launches.csv")))
         check(nf2 == nf1 + 1 and tt2 == tt1 + 1, f"and that flight is in both logs ({nf2}, {tt2})")
