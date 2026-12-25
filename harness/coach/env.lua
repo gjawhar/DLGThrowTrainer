@@ -30,10 +30,11 @@ CNT = { src = 0, inv = 0, open = 0, write = 0, load = {} }
 -- "short", "write" or nil; FS.off = true is a radio switched off (every
 -- operation throws), after FS.dieAfter more writes.
 FS = { files = {}, fault = nil, off = false, dieAfter = nil, stat = true, rename = true }
+BASE = "/scripts/DLGCoach/"                   -- where a relative path points; measure.py changes it
 local function norm(p)
   p = p:gsub("^SCRIPTS:/", "/scripts/")
   if p:sub(1, 3) == "../" then p = "/scripts/" .. p:sub(4) end
-  if p:sub(1, 1) ~= "/" then p = "/scripts/DLGCoach/" .. p end
+  if p:sub(1, 1) ~= "/" then p = BASE .. p end
   return p
 end
 FS.norm = norm

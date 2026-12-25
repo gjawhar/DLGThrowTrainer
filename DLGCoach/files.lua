@@ -11,6 +11,7 @@
 --   opts.who()      the plane named in diag rows
 --   opts.has(base)  true when rows of that file are in memory
 --   opts.setStatus  shows a line of text
+--   opts.busy()     true while flying: housekeeping waits
 
 return function(S, opts)
 
@@ -497,18 +498,38 @@ local function writeDiag(code, detail)
   if not ok then S.ioError = "append diag" return false end
   clearWriteError()
   S.diagCount = S.diagCount + 1
-  if S.diagCount > DIAG_CAP + DIAG_SLACK then
-    local rows = {}
-    local nextLine, _, failed = openLines("diag")
-    for line in nextLine do rows[#rows + 1] = line end
-    if failed() or #rows == 0 then return true end      -- never rewrite it from a failed read
-    local kept = {}
-    for i = math.max(1, #rows - DIAG_CAP + 1), #rows do kept[#kept + 1] = rows[i] end
-    rewrite("diag", kept)
-    S.diagCount = #kept
-  end
   return true
 end
+
+-- Cut back to the newest DIAG_CAP rows, from wakeup and never in the air (it
+-- reads and writes the whole file). As text, not row by row: 350 rows cost 43k
+-- instructions that way, in one wakeup.
+local function trimDiag()
+  if (S.diagCount or 0) <= DIAG_CAP + DIAG_SLACK or opts.busy and opts.busy() then return end
+  local p = path("diag")
+  local _, size = fileInfo(p)
+  local f = fopen(p, "r")
+  if not f then return end
+  local parts, got = {}, 0
+  local ok = pcall(function()
+    while true do
+      local chunk = f:read(CHUNK)
+      if not chunk or chunk == "" then break end
+      parts[#parts + 1], got = chunk, got + #chunk
+      if #chunk < CHUNK then break end
+    end
+  end)
+  pcall(f.close, f)
+  S.diagCount = DIAG_CAP                    -- after a failed read too: not again on every wakeup
+  if not ok or got == 0 or size and size ~= got then return end
+  local text = string.gsub(table.concat(parts), END .. "\n", "")
+  if string.sub(text, -1) ~= "\n" then text = text .. "\n" end
+  local _, rows = string.gsub(text, "\n", "")
+  local at = 1
+  for _ = 1, rows - DIAG_CAP do at = string.find(text, "\n", at, true) + 1 end
+  rewrite("diag", { string.sub(text, at, -2) })
+end
+
 -- The trouble log must never be the trouble: an error in it would abort
 -- whatever was being saved.
 diag = function(code, detail)
@@ -538,7 +559,7 @@ end
 
 return { splitLine = splitLine, openLines = openLines, readLines = readLines, readRows = readRows,
          countLines = countLines, fileInfo = fileInfo, path = path, appendLine = appendLine,
-         flush = flush, appendRow = appendRow, pollUnsaved = pollUnsaved, rewrite = rewrite,
+         flush = flush, appendRow = appendRow, pollUnsaved = pollUnsaved, trimDiag = trimDiag, rewrite = rewrite,
          recoverTmp = recoverTmp, linesToEdit = linesToEdit, saveLines = saveLines, saveBoth = saveBoth,
          refuse = refuse, clearDirError = clearDirError, diag = diag, NO_DIR = NO_DIR_ERROR,
          touch = touch, readFailed = readFailed, readWorked = readWorked, DIAG_CAP = DIAG_CAP, DIAG_SLACK = DIAG_SLACK }

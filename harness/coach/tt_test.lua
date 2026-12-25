@@ -246,7 +246,8 @@ check(diagHas("telem_lost", "age=5000ms"), "diag: telem_lost after 3 s stale")
 SIM.altAge = 100; tick()
 check(diagHas("telem_back", "after="), "diag: telem_back when the feed returns")
 local nBefore = #diagRows()
-for i = 1, core.DIAG_CAP + 120 do core.diag("test", "row" .. i) end
+for i = 1, core.DIAG_CAP + 120 do core.diag("test", "row" .. i); if i % 40 == 0 then core.wakeup() end end
+core.wakeup()
 local n = #diagRows()
 check(n <= core.DIAG_CAP + core.DIAG_SLACK and n >= core.DIAG_CAP, "diag: held between DIAG_CAP and DIAG_CAP+SLACK after overflow (" .. n .. ")")
 check(lastDiag()[4] == "row" .. (core.DIAG_CAP + 120), "diag: newest row survives the trim")

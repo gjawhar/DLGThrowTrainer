@@ -172,6 +172,7 @@ local files = host.files(S, {
     return base == "badges" and next(S.B.perModel) ~= nil
   end,
   setStatus = function(text) core.setStatus(text) end,
+  busy = host.inFlight,
 })
 local splitLine, openLines, readRows = files.splitLine, files.openLines, files.readRows
 local appendRow, rewrite, refuse = files.appendRow, files.rewrite, files.refuse
@@ -885,12 +886,16 @@ local function flightLine(st, line)
     tallyToday(st.today, f.launch, f.max, f.dur, f.nice)
   end
   if f.nice then
-    st.nice[#st.nice + 1] = f
+    -- Kept oldest first by TIME: the file is in that order but for sample rows
+    -- (dated earlier), so each finds its place in a step or two. Sorting the
+    -- list at the end took 20k instructions in one wakeup.
+    local L, at = st.nice, #st.nice
+    while at > 0 and L[at].ts > f.ts do L[at + 1] = L[at]; at = at - 1 end
+    L[at + 1] = f
     -- only the newest HISTORY_CAP are kept: trim as it grows, not at the end
-    -- (a season of nice flights was a table each until the load finished)
-    if #st.nice >= 2 * HISTORY_CAP then
-      table.sort(st.nice, function(a, b) return a.ts > b.ts end)
-      for i = #st.nice, HISTORY_CAP + 1, -1 do st.nice[i] = nil end
+    if #L >= 2 * HISTORY_CAP then
+      table.move(L, HISTORY_CAP + 1, 2 * HISTORY_CAP, 1)
+      for i = #L, HISTORY_CAP + 1, -1 do L[i] = nil end
     end
   end
   if not f.seed and (not st.latest or f.ts >= st.latest.ts) then st.latest = f end
@@ -898,11 +903,8 @@ local function flightLine(st, line)
 end
 
 local function finishFlights(st)
-  -- newest first by TIME, not file order (sample rows are appended after
-  -- real ones but dated earlier)
-  table.sort(st.nice, function(a, b) return a.ts > b.ts end)
-  local hist = {}
-  for i = 1, math.min(#st.nice, HISTORY_CAP) do hist[i] = st.nice[i] end
+  local hist, n = {}, #st.nice                     -- newest first
+  for i = 1, math.min(n, HISTORY_CAP) do hist[i] = st.nice[n + 1 - i] end
   S.history, S.today, S.last, S.acc = hist, st.today, st.latest, st.acc
   if st.lines > FLIGHT_CAP + 500 then S.trimFlights = true end
   S.dataRev = (S.dataRev or 0) + 1                 -- Stats recomputes on its next open
@@ -1441,7 +1443,7 @@ function core.stats()
   return S.statsCache
 end
 
-function core.familyView(fam)
+local function familyView(fam)
   local l, B, u = L(), S.B, core.unit()
   local v = { fam = fam, chips = {}, earned = false }
   local function highestFirst(rungs, descending)
@@ -1578,6 +1580,17 @@ function core.familyView(fam)
   end
   v.chipLabel = v.chipLabel or "FIRSTS"
   return v
+end
+
+-- The Badges screen asks for all eight on every paint: worked out once, until a
+-- flight, a load or one of the settings they quote changes them.
+local views, viewsKey, viewsOf = {}, nil, nil
+function core.familyView(fam)
+  local c = S.cfg
+  local key = (S.dataRev or 0) .. "/" .. c.units .. "/" .. c.niceHeight .. "/" .. c.niceTimeMin
+  if key ~= viewsKey or viewsOf ~= S.B then views, viewsKey, viewsOf = {}, key, S.B end
+  views[fam] = views[fam] or familyView(fam)
+  return views[fam]
 end
 
 -- ---------------------------------------------------------------- sample data
@@ -1726,6 +1739,7 @@ function core.wakeup()
   end
   if S.load and not S.hold then bootLoadStep() end
   files.pollUnsaved()
+  files.trimDiag()
   pollConfig()
   pollHeld()
   pollFlight(clock())

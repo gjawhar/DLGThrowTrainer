@@ -240,6 +240,7 @@ local files = host.files(S, {
   who = function() return S.gid end,
   has = function(base) return #(S[base] or {}) > 0 end,
   setStatus = function(text) core.setStatus(text) end,
+  busy = host.inFlight,
 })
 local splitLine, openLines, readRows, countLines = files.splitLine, files.openLines, files.readRows, files.countLines
 local fileInfo, path, appendLine, flush = files.fileInfo, files.path, files.appendLine, files.flush
@@ -2502,6 +2503,7 @@ function core.wakeup()
   -- setup mark, a key) finishes the load first via ensureLoaded.
   if S.load then bootLoadStep() end
   files.pollUnsaved()
+  files.trimDiag()
   pollConfig()
   pollHeld()
 
